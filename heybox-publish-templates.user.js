@@ -331,6 +331,20 @@
      * ===================================================================== */
     const themeKey = 'heybox_templates_theme';
     const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+    const panelIcons = {
+        templates: '<rect x="7" y="7" width="13" height="13" rx="2"/><path d="M16 4H6a2 2 0 0 0-2 2v10m6-5h7m-7 4h5"/>',
+        auto: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/>',
+        light: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
+        dark: '<path d="M20.5 14.1A8.5 8.5 0 0 1 9.9 3.5a8.7 8.7 0 1 0 10.6 10.6Z"/>',
+        close: '<path d="m6 6 12 12M18 6 6 18"/>',
+        delete: '<path d="M3 6h18m-11 4v7m4-7v7M6 6l1 14h10l1-14M9 6V3h6v3"/>',
+        fill: '<path d="M3 12h12m-4-4 4 4-4 4m5-12h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/>',
+        save: '<path d="M4 4h13l3 3v13H4zM8 4v5h8V4M8 20v-6h8v6"/>',
+        read: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 8h18m-14 4h10M7 16h6"/>',
+        export: '<path d="M12 3v12m-4-4 4 4 4-4M4 15v5h16v-5"/>',
+    };
+    const panelIcon = (name) => `<svg class="hb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${panelIcons[name]}</svg>`;
 
     function applyPanelTheme(root, preference) {
         root.dataset.theme = preference === 'auto' ? (systemTheme.matches ? 'dark' : 'light') : preference;
@@ -366,6 +380,8 @@
         --hb-toggle-bottom: 96px;
         --hb-panel-bottom: calc(var(--hb-toggle-bottom) + 48px);
         --hb-padding: 16px;
+        --hb-motion-duration: 160ms;
+        --hb-motion-easing: cubic-bezier(.2, .65, .3, 1);
         color: var(--hb-text);
         font: 14px/1.45 system-ui, sans-serif;
       }
@@ -400,6 +416,21 @@
       }
       #hb-tpl-ui button:not(:disabled):hover { background: var(--hb-hover); }
       #hb-tpl-ui button:disabled { opacity: .65; cursor: default; }
+      #hb-tpl-ui .hb-button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        transition: background-color var(--hb-motion-duration), border-color var(--hb-motion-duration),
+          color var(--hb-motion-duration), translate var(--hb-motion-duration) var(--hb-motion-easing);
+      }
+      #hb-tpl-ui .hb-button:not(:disabled):active { translate: 0 1px; }
+      #hb-tpl-ui .hb-icon {
+        display: block;
+        flex: none;
+        width: 16px;
+        height: 16px;
+      }
       #hb-tpl-ui button:focus-visible, #hb-tpl-ui :is(select, input, textarea):focus-visible {
         outline: 2px solid var(--hb-accent);
         outline-offset: 2px;
@@ -435,8 +466,21 @@
         border-radius: 16px;
         background: var(--hb-surface);
         box-shadow: var(--hb-shadow);
+        transition: opacity var(--hb-motion-duration) var(--hb-motion-easing),
+          translate var(--hb-motion-duration) var(--hb-motion-easing),
+          background-color var(--hb-motion-duration), border-color var(--hb-motion-duration),
+          box-shadow var(--hb-motion-duration), display var(--hb-motion-duration);
+        transition-behavior: allow-discrete;
       }
-      #hb-tpl-panel[hidden] { display: none; }
+      #hb-tpl-panel[hidden] {
+        display: none;
+        opacity: 0;
+        translate: 0 6px;
+        pointer-events: none;
+      }
+      @starting-style {
+        #hb-tpl-panel:not([hidden]) { opacity: 0; translate: 0 6px; }
+      }
       #hb-tpl-panel .hb-header, #hb-tpl-panel .hb-actions {
         flex: none;
         padding: 10px var(--hb-padding);
@@ -454,8 +498,20 @@
         color: var(--hb-text);
         font: 700 17px/1.3 system-ui, sans-serif;
       }
-      #hb-tpl-ui #hb-tpl-close { width: 32px; min-height: 32px; padding: 0; font-size: 18px; }
-      #hb-tpl-ui #hb-tpl-theme { width: auto; }
+      #hb-tpl-ui #hb-tpl-close { flex: none; width: 32px; min-height: 32px; padding: 0; }
+      #hb-tpl-panel .hb-theme { position: relative; flex: none; }
+      #hb-tpl-theme-icon {
+        position: absolute;
+        inset-inline-start: 8px;
+        top: 50%;
+        translate: 0 -50%;
+        pointer-events: none;
+      }
+      #hb-tpl-ui #hb-tpl-theme { width: auto; padding-inline-start: 30px; }
+      #hb-tpl-panel :is(.hb-header, .hb-actions, #hb-tpl-title, #hb-tpl-theme, #tpl-select, label[for="tpl-select"]) {
+        transition: background-color var(--hb-motion-duration), border-color var(--hb-motion-duration),
+          color var(--hb-motion-duration);
+      }
       #hb-tpl-panel .hb-fields {
         min-height: 0;
         overflow: auto;
@@ -498,12 +554,17 @@
         gap: 6px 8px;
         border-top: 1px solid var(--hb-line);
       }
+      #hb-tpl-panel .hb-actions .hb-button { min-width: 0; }
       @media (max-width: 420px), (max-height: 540px) {
         #hb-tpl-ui { --hb-edge: 8px; --hb-padding: 10px; }
       }
       @media (max-height: 540px) {
         #hb-tpl-ui { --hb-toggle-bottom: 8px; }
         #hb-tpl-panel .hb-header, #hb-tpl-panel .hb-actions { padding-block: 6px; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #hb-tpl-ui { --hb-motion-duration: 0ms; }
+        #hb-tpl-ui .hb-button:not(:disabled):active { translate: none; }
       }
     `;
             document.head.appendChild(style);
@@ -535,22 +596,25 @@
         const root = document.createElement('div');
         root.id = 'hb-tpl-ui';
         root.innerHTML = `
-      <button type="button" id="hb-tpl-toggle" aria-controls="hb-tpl-panel" aria-expanded="false">${adapter.label}模板</button>
-      <section id="hb-tpl-panel" aria-labelledby="hb-tpl-title" hidden>
+      <button type="button" class="hb-button" id="hb-tpl-toggle" aria-controls="hb-tpl-panel" aria-expanded="false">${panelIcon('templates')}<span>${adapter.label}模板</span></button>
+      <section id="hb-tpl-panel" aria-labelledby="hb-tpl-title" hidden inert>
         <header class="hb-header">
           <div class="hb-heading">
             <h3 id="hb-tpl-title">${adapter.label}发布模板</h3>
-            <select id="hb-tpl-theme" aria-label="主题">
-              <option value="auto">自动</option>
-              <option value="light">浅色</option>
-              <option value="dark">深色</option>
-            </select>
-            <button type="button" id="hb-tpl-close" aria-label="关闭模板面板">×</button>
+            <div class="hb-theme">
+              <span id="hb-tpl-theme-icon" aria-hidden="true"></span>
+              <select id="hb-tpl-theme" aria-label="主题">
+                <option value="auto">自动</option>
+                <option value="light">浅色</option>
+                <option value="dark">深色</option>
+              </select>
+            </div>
+            <button type="button" class="hb-button" id="hb-tpl-close" aria-label="关闭模板面板">${panelIcon('close')}</button>
           </div>
           <label class="hb-label" for="tpl-select">选择已存模板</label>
           <div class="hb-row">
             <select id="tpl-select"><option value="">— 新建 —</option></select>
-            <button type="button" class="hb-delete" id="tpl-del">删除</button>
+            <button type="button" class="hb-button hb-delete" id="tpl-del">${panelIcon('delete')}<span>删除</span></button>
           </div>
         </header>
         <div class="hb-fields">
@@ -561,10 +625,10 @@
           ${adapter.fields.map(fieldHTML).join('')}
         </div>
         <footer class="hb-actions">
-          <button type="button" class="hb-fill" id="tpl-fill">填入编辑器</button>
-          <button type="button" id="tpl-save">保存模板</button>
-          <button type="button" id="tpl-read">读取页面内容</button>
-          <button type="button" id="tpl-export">导出 JSON</button>
+          <button type="button" class="hb-button hb-fill" id="tpl-fill">${panelIcon('fill')}<span id="tpl-fill-label">填入编辑器</span></button>
+          <button type="button" class="hb-button" id="tpl-save">${panelIcon('save')}<span>保存模板</span></button>
+          <button type="button" class="hb-button" id="tpl-read">${panelIcon('read')}<span>读取页面内容</span></button>
+          <button type="button" class="hb-button" id="tpl-export">${panelIcon('export')}<span>导出 JSON</span></button>
         </footer>
       </section>
     `;
@@ -572,11 +636,16 @@
         const p = $('hb-tpl-panel');
         const toggle = $('hb-tpl-toggle');
         const theme = $('hb-tpl-theme');
+        const themeIcon = $('hb-tpl-theme-icon');
         const savedTheme = GM_getValue(themeKey, 'auto');
         theme.value = ['light', 'dark'].includes(savedTheme) ? savedTheme : 'auto';
-        applyPanelTheme(root, theme.value);
-        theme.addEventListener('change', () => {
+        const refreshTheme = () => {
             applyPanelTheme(root, theme.value);
+            themeIcon.innerHTML = panelIcon(theme.value);
+        };
+        refreshTheme();
+        theme.addEventListener('change', () => {
+            refreshTheme();
             GM_setValue(themeKey, theme.value);
         });
         document.body.appendChild(root);
@@ -688,20 +757,22 @@
 
         $('tpl-fill').addEventListener('click', async () => {
             const btn = $('tpl-fill');
-            btn.textContent = '填充中…';
+            const label = $('tpl-fill-label');
+            label.textContent = '填充中…';
             btn.disabled = true;
             try {
                 await adapter.apply(readForm());
-                btn.textContent = '✅ 已填入';
+                label.textContent = '已填入';
             } catch (e) {
                 console.error('[发布模板助手]', e);
-                btn.textContent = '❌ 出错';
+                label.textContent = '出错';
             }
-            setTimeout(() => { btn.textContent = '填入编辑器'; btn.disabled = false; }, 1500);
+            setTimeout(() => { label.textContent = '填入编辑器'; btn.disabled = false; }, 1500);
         });
 
         const setPanelOpen = (open) => {
             p.hidden = !open;
+            p.inert = !open;
             toggle.setAttribute('aria-expanded', String(open));
             (open ? $('hb-tpl-close') : toggle).focus();
         };
