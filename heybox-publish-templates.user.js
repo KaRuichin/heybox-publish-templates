@@ -20,14 +20,67 @@
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
     // 轮询直到 fn 返回真值或超时（搜索结果等异步内容用固定等待不可靠）
-    async function waitFor(fn, timeout = 5000, interval = 200) {
+    async function waitFor(fn, timeout = 5000, interval = 200, active = () => true, delay = sleep) {
         const end = Date.now() + timeout;
-        while (Date.now() < end) {
+        while (active() && Date.now() < end) {
             const v = fn();
             if (v) return v;
-            await sleep(interval);
+            await delay(interval);
         }
         return null;
+    }
+
+    const resumeSelection = Symbol();
+    let activeFill = null;
+
+    function waitForVisibility(signal, timeout) {
+        return new Promise((resolve) => {
+            const finish = () => {
+                clearTimeout(timer);
+                document.removeEventListener('visibilitychange', finish);
+                signal.removeEventListener('abort', finish);
+                resolve();
+            };
+            const timer = timeout === undefined ? null : setTimeout(finish, timeout);
+            document.addEventListener('visibilitychange', finish, { once: true });
+            signal.addEventListener('abort', finish, { once: true });
+            if (signal.aborted) finish();
+        });
+    }
+
+    function createFillSession(path, signal, updateStatus) {
+        let visibilityRevision = 0;
+        const checkDraft = () => {
+            signal.throwIfAborted();
+            if (location.pathname !== path) throw new DOMException('草稿已切换', 'AbortError');
+        };
+        document.addEventListener('visibilitychange', () => {
+            visibilityRevision++;
+            updateStatus(document.hidden ? '已暂停，返回标签页后继续' : '填充中…');
+        }, { signal });
+
+        return {
+            async run(step) {
+                for (;;) {
+                    checkDraft();
+                    if (document.hidden) {
+                        updateStatus('已暂停，返回标签页后继续');
+                        await waitForVisibility(signal);
+                        continue;
+                    }
+                    const revision = visibilityRevision;
+                    const active = () => {
+                        checkDraft();
+                        return !document.hidden && revision === visibilityRevision;
+                    };
+                    const wait = (fn, timeout, interval) => waitFor(
+                        fn, timeout, interval, active, (ms) => waitForVisibility(signal, ms),
+                    );
+                    const result = await step({ active, wait });
+                    if (result !== resumeSelection) return result;
+                }
+            },
+        };
     }
 
     // 填充 ProseMirror 编辑器（标题 / 正文）
@@ -62,89 +115,125 @@
         return el ? el.closest('.creator-editor__form-item') : null;
     }
 
-    // 单值下拉选择
-    async function selectOption(label, optionText) {
-        if (!optionText) return true;
-        const row = rowByLabel(label);
-        if (!row) return false;
-        const active = row.querySelector('.selector__active');
-        if (active && active.textContent.trim() === optionText) return true;
-        row.querySelector('.selector__box').click();
-        await sleep(180);
-        const item = [...row.querySelectorAll('.selector__pull-list-item')].find(
-            (i) => i.textContent.trim() === optionText
-        );
-        if (!item) {
-            row.querySelector('.selector__box').click();
-            return false;
-        }
-        item.click();
-        await sleep(180);
-        return true;
+    const activeOptionElement = (label) => rowByLabel(label)?.querySelector('.selector__active');
+    const activeOption = (label) => activeOptionElement(label)?.textContent.trim() || '';
+    const optionSelected = (label, value) => {
+        const current = activeOptionElement(label);
+        return current && (current.textContent.trim() === value ||
+            [...current.children].some((item) => item.textContent.trim() === value));
+    };
+
+    async function verifySelection(session, selected) {
+        return session.run(async ({ active, wait }) => {
+            const applied = await wait(selected, 2500, 100);
+            return active() ? Boolean(applied) : resumeSelection;
+        });
     }
 
-    // 多值下拉选择（其他声明）
-    async function selectMulti(label, options) {
-        if (!options || !options.length) return;
-        const row = rowByLabel(label);
-        if (!row) return;
-        for (const opt of options) {
-            row.querySelector('.selector__box').click();
-            await sleep(180);
-            const item = [...row.querySelectorAll('.selector__pull-list-item')].find(
-                (i) => i.textContent.trim() === opt
-            );
-            if (item) item.click();
-            await sleep(180);
-        }
-        document.body.click();
-        await sleep(120);
+    async function selectOption(session, label, optionText) {
+        if (!optionText) return true;
+        const selected = () => optionSelected(label, optionText);
+        const options = () => [...(rowByLabel(label)?.querySelectorAll('.selector__pull-list-item') || [])]
+            .filter((item) => item.getClientRects().length);
+        const result = await session.run(async ({ active, wait }) => {
+            if (selected()) return 'selected';
+            const box = rowByLabel(label)?.querySelector('.selector__box');
+            if (!box) return 'missing';
+            if (!options().length) box.click();
+            const item = await wait(() => options().find((entry) => entry.textContent.trim() === optionText), 1800, 100);
+            if (!active()) return resumeSelection;
+            if (!item) {
+                if (options().length) rowByLabel(label)?.querySelector('.selector__box')?.click();
+                return 'missing';
+            }
+            item.click();
+            return 'clicked';
+        });
+        if (result !== 'clicked') return result === 'selected';
+        const applied = await verifySelection(session, selected);
+        await session.run(() => {
+            if (options().length) rowByLabel(label)?.querySelector('.selector__box')?.click();
+        });
+        return applied;
     }
 
     // 关联社区 / 关联话题弹窗的选择器（两个弹窗的列表项类名不同）
     const RELATION_KINDS = {
         community: {
+            label: '社区',
             btnText: '添加社区',
             itemSel: '.editor-model__topic-list-item',
             titleSel: '.topic-list-item__title',
+            selectedSel: '.editor__topic-item .topic-item__text',
         },
         hashtag: {
+            label: '话题',
             btnText: '添加话题',
             itemSel: '.editor-model__hashtag-list-item',
             titleSel: '.hashtag-list-item__title',
+            selectedSel: '.editor__hashtag-item .hashtag-item__text',
         },
     };
 
-    // 关联社区 / 关联话题：打开弹窗→搜索→点匹配项
-    async function addRelation(kind, names) {
-        if (!names || !names.length) return;
-        const { btnText, itemSel, titleSel } = RELATION_KINDS[kind];
-        for (const name of names) {
-            const btn = [...document.querySelectorAll('.editor__add-btn')].find(
-                (b) => b.textContent.trim() === btnText
-            );
-            if (!btn) return;
-            btn.click();
-            const input = await waitFor(
-                () => document.querySelector('.editor__search-input--input'), 3000, 150
-            );
-            if (!input) continue;
-            setNativeInput(input, name);
-            // 等待搜索结果中出现精确匹配项（搜索有防抖+网络延迟）；超时则退回第一项
-            const match =
-                (await waitFor(() =>
-                    [...document.querySelectorAll(itemSel)].find(
-                        (i) => i.querySelector(titleSel)?.textContent.trim() === name
-                    )
-                )) || document.querySelector(itemSel);
-            if (match) {
-                match.click();
-                await sleep(400);
-            } else {
-                document.querySelector('.editor__model-frame--close')?.click();
-                await sleep(200);
+    const relationPopup = () => [...document.querySelectorAll('.editor__model-frame')]
+        .find((frame) => frame.getClientRects().length);
+    const relationButton = (kind) => [...document.querySelectorAll('.editor__add-btn')]
+        .find((button) => button.textContent.trim() === RELATION_KINDS[kind].btnText);
+    const closeRelationPopup = (frame) => frame?.querySelector('.editor__model-frame--close')?.click();
+    const relationName = (kind, item) => item.querySelector(RELATION_KINDS[kind].titleSel)?.textContent.trim();
+    const selectedRelations = (kind) => [...document.querySelectorAll(RELATION_KINDS[kind].selectedSel)];
+
+    // 提交一次后，只核对草稿中的结果。切回标签页时不重复点击。
+    async function addRelation(session, kind, name) {
+        const selected = () => selectedRelations(kind).some((item) => item.textContent.trim() === name);
+        let frame;
+        let opening = false;
+        const result = await session.run(async ({ active, wait }) => {
+            if (selected()) return 'selected';
+            if (frame !== relationPopup()) frame = null;
+            if (!frame) {
+                if (opening) {
+                    // 上一次点击可能在切标签前已经打开弹窗。
+                    frame = await wait(relationPopup, 500, 100);
+                    if (!active()) return resumeSelection;
+                    opening = false;
+                }
+                if (!frame) {
+                    const button = relationButton(kind);
+                    if (!button || relationPopup()) return 'missing';
+                    opening = true;
+                    button.click();
+                    frame = await wait(relationPopup, 3000, 100);
+                    if (!active()) return resumeSelection;
+                    opening = false;
+                }
             }
-        }
+            if (!frame) return 'missing';
+            const input = await wait(() => frame.querySelector('.editor__search-input--input'), 3000, 100);
+            if (!active()) return resumeSelection;
+            if (!input) {
+                closeRelationPopup(frame);
+                return 'missing';
+            }
+            if (input.value !== name) setNativeInput(input, name);
+            const item = await wait(() => [...frame.querySelectorAll(RELATION_KINDS[kind].itemSel)]
+                .find((entry) => entry.getClientRects().length && relationName(kind, entry) === name), 5000, 150);
+            if (!active()) return resumeSelection;
+            if (relationPopup() !== frame) return 'missing';
+            if (!item) {
+                closeRelationPopup(frame);
+                return 'missing';
+            }
+            item.click();
+            return 'clicked';
+        });
+        if (result === 'selected') return true;
+        if (result !== 'clicked') return false;
+        const applied = await verifySelection(session, selected);
+        await session.run(() => {
+            if (frame === relationPopup()) closeRelationPopup(frame);
+        });
+        return applied;
     }
 
     /* =======================================================================
@@ -159,16 +248,15 @@
         document.removeEventListener('click', activePicker.onClick, true);
         clearInterval(activePicker.watch);
         activePicker.btn.textContent = activePicker.btnLabel;
-        document.querySelector('.editor__model-frame--close')?.click();
+        closeRelationPopup(activePicker.frame || relationPopup());
         activePicker = null;
     }
 
     function startPick(kind, onPick, pickBtn) {
+        if (activeFill) return;
         if (activePicker) { stopPick(); return; }
-        const { btnText, itemSel, titleSel } = RELATION_KINDS[kind];
-        const addBtn = [...document.querySelectorAll('.editor__add-btn')].find(
-            (b) => b.textContent.trim() === btnText
-        );
+        const { btnText, itemSel } = RELATION_KINDS[kind];
+        const addBtn = relationButton(kind);
         if (!addBtn) {
             alert(`未找到「${btnText}」按钮，可能页面上该项已达上限`);
             return;
@@ -181,15 +269,17 @@
             // 拦截点击：只取名称写入模板，不让页面真正添加到草稿
             ev.preventDefault();
             ev.stopImmediatePropagation();
-            const name = item.querySelector(titleSel)?.textContent.trim();
+            const name = relationName(kind, item);
             if (name) onPick(name, item);
         };
         document.addEventListener('click', onClick, true);
         // 用户关闭弹窗（点 ×）即结束拾取
         const watch = setInterval(() => {
-            if (!document.querySelector('.editor__model-frame')) stopPick();
+            const frame = relationPopup();
+            if (frame) activePicker.frame ||= frame;
+            if (!frame || activePicker.frame !== frame) stopPick();
         }, 300);
-        activePicker = { onClick, watch, btn: pickBtn, btnLabel: pickBtn.textContent };
+        activePicker = { onClick, watch, frame: relationPopup(), btn: pickBtn, btnLabel: pickBtn.textContent };
         pickBtn.textContent = '选完点×';
     }
 
@@ -218,25 +308,44 @@
             { key: 'otherDecl', type: 'checkbox', label: '其他声明', opts: OTHER_OPTS },
         ],
 
-        async apply(t) {
-            setEditor(document.querySelector('.editor-title__container .ProseMirror'), t.title || '');
-            setEditor(document.querySelector('.image-text__edit-content .ProseMirror'), t.body || '');
-
-            if (t.contentDecl) {
-                await selectOption('内容声明', t.contentDecl);
-                await sleep(200);
-            }
+        async apply(t, session) {
+            const missing = [];
+            await session.run(() => {
+                stopPick();
+                if (!setEditor(document.querySelector('.editor-title__container .ProseMirror'), t.title || '')) missing.push('标题');
+                if (!setEditor(document.querySelector('.image-text__edit-content .ProseMirror'), t.body || '')) missing.push('正文');
+            });
+            const fillOption = async (label, value, enabled = true) => {
+                if (!value) return true;
+                const selected = enabled && await selectOption(session, label, value);
+                if (!selected) missing.push(`${label}「${value}」`);
+                return selected;
+            };
+            const declarationSelected = await fillOption('内容声明', t.contentDecl);
             if (t.contentDecl === '转载') {
-                await selectOption('转载来源', t.reprintSource);
-                const mediaInput = document.querySelector('.declaration__input input');
-                if (mediaInput && t.reprintInfo) setNativeInput(mediaInput, t.reprintInfo);
-                await selectOption('转载声明', t.reprintStatement);
+                await fillOption('转载来源', t.reprintSource, declarationSelected);
+                if (t.reprintInfo) await session.run(() => {
+                    const mediaInput = document.querySelector('.declaration__input input');
+                    if (declarationSelected && mediaInput) setNativeInput(mediaInput, t.reprintInfo);
+                    else missing.push('转载信息');
+                });
+                await fillOption('转载声明', t.reprintStatement, declarationSelected);
             } else if (t.contentDecl === '原创') {
-                await selectOption('转载权限', t.reprintPermission);
+                await fillOption('转载权限', t.reprintPermission, declarationSelected);
             }
-            await selectMulti('其他声明', t.otherDecl);
-            await addRelation('community', t.communities);
-            await addRelation('hashtag', t.topics);
+            const tags = t.otherDecl || [];
+            for (const tag of tags) await selectOption(session, '其他声明', tag);
+            if (tags.length) await session.run(() => {
+                for (const tag of tags) {
+                    if (!optionSelected('其他声明', tag)) missing.push(`其他声明「${tag}」`);
+                }
+            });
+            for (const [kind, names] of [['community', t.communities], ['hashtag', t.topics]]) {
+                for (const name of names || []) {
+                    if (!await addRelation(session, kind, name)) missing.push(`${RELATION_KINDS[kind].label}「${name}」`);
+                }
+            }
+            return missing;
         },
 
         // 读取当前编辑页内容 → 模板对象（“读取页面”按钮用）
@@ -245,27 +354,23 @@
             t.title = document.querySelector('.editor-title__container .ProseMirror')?.textContent.trim() || '';
             const body = document.querySelector('.image-text__edit-content .ProseMirror');
             t.body = body ? [...body.querySelectorAll('p')].map((p) => p.textContent).join('\n').trim() : '';
-            t.communities = [...document.querySelectorAll('.editor__topic-item .topic-item__text')].map((e) => {
+            t.communities = selectedRelations('community').map((e) => {
                 const name = e.textContent.trim();
                 rememberCommunityIcon(name, e.closest('.editor__topic-item'));
                 return name;
             });
-            t.topics = [...document.querySelectorAll('.editor__hashtag-item .hashtag-item__text')].map((e) => e.textContent.trim());
+            t.topics = selectedRelations('hashtag').map((e) => e.textContent.trim());
 
-            const activeOf = (label) =>
-                rowByLabel(label)?.querySelector('.selector__active')?.textContent.trim() || '';
-            const decl = activeOf('内容声明');
+            const decl = activeOption('内容声明');
             t.contentDecl = ['原创', '转载'].includes(decl) ? decl : '';
             if (t.contentDecl === '转载') {
-                t.reprintSource = activeOf('转载来源') || '站外';
+                t.reprintSource = activeOption('转载来源') || '站外';
                 t.reprintInfo = document.querySelector('.declaration__input input')?.value || '';
-                t.reprintStatement = activeOf('转载声明') || '未选择';
+                t.reprintStatement = activeOption('转载声明') || '未选择';
             } else if (t.contentDecl === '原创') {
-                t.reprintPermission = activeOf('转载权限') || '未选择';
+                t.reprintPermission = activeOption('转载权限') || '未选择';
             }
-            // 页面上“其他声明”实为单选，读到有效值就放入数组
-            const other = activeOf('其他声明');
-            t.otherDecl = OTHER_OPTS.includes(other) ? [other] : [];
+            t.otherDecl = OTHER_OPTS.filter((option) => optionSelected('其他声明', option));
             return t;
         },
     };
@@ -390,8 +495,7 @@
         GM_setValue(settingsKey, JSON.stringify({ ...settings, version: 1, theme }));
     }
 
-    function communityIcons() {
-        const data = parseStorage(GM_getValue(iconsKey, ''));
+    function communityIcons(data = parseStorage(GM_getValue(iconsKey, ''))) {
         const entries = data?.version === 1 && Array.isArray(data.icons) ? data.icons : [];
         return new Map(entries.filter((entry) => Array.isArray(entry) &&
             typeof entry[0] === 'string' && validIconURL(entry[1])));
@@ -414,8 +518,9 @@
         if (!name || !url) return;
         try {
             const raw = GM_getValue(iconsKey, '');
-            if (raw && parseStorage(raw)?.version !== 1) return;
-            const icons = communityIcons();
+            const data = parseStorage(raw);
+            if (raw && data?.version !== 1) return;
+            const icons = communityIcons(data);
             if (icons.get(name) === url) return;
             icons.delete(name);
             icons.set(name, url);
@@ -539,7 +644,7 @@
                 avatar.className = 'hb-relation-icon';
                 avatar.innerHTML = panelIcon(icons ? 'community' : 'hashtag');
                 if (icons) {
-                    const url = validIconURL(icons.get(name));
+                    const url = icons.get(name);
                     if (url) {
                         const img = document.createElement('img');
                         img.alt = '';
@@ -762,7 +867,10 @@
                 }
                 saveTpls(type, templates);
                 document.dispatchEvent(new CustomEvent('hb-template-undo', {
-                    detail: { type, id, restored, replacedFields: after?.fields !== before.fields ? after?.fields : null },
+                    detail: {
+                        type, id, restored, replacedRevision: after?.revision,
+                        replacedFields: after?.fields !== before.fields ? after?.fields : null,
+                    },
                 }));
             } catch (error) {
                 alert(error.message);
@@ -774,9 +882,44 @@
 
     let panelEvents;
 
-    function buildPanel(pageType, adapter) {
-        if (document.getElementById('hb-tpl-ui')) return;
+    function bindFillButton(button, label, result, adapter, readForm, signal) {
+        let resetTimer;
+        signal.addEventListener('abort', () => {
+            clearTimeout(resetTimer);
+            activeFill?.controller.abort();
+        }, { once: true });
+        button.addEventListener('click', async () => {
+            if (activeFill) return;
+            const controller = new AbortController();
+            const path = location.pathname;
+            activeFill = { path, controller };
+            label.textContent = '填充中…';
+            result.textContent = '';
+            button.disabled = true;
+            try {
+                const session = createFillSession(path, controller.signal, (status) => {
+                    result.textContent = status === '填充中…' ? '' : status;
+                });
+                const missing = await adapter.apply(readForm(), session);
+                label.textContent = missing.length ? '部分未填入' : '已填入';
+                result.textContent = missing.length ? `未填入：${missing.join('、')}` : '';
+            } catch (error) {
+                const canceled = error?.name === 'AbortError';
+                label.textContent = canceled ? '已取消' : '出错';
+                result.textContent = canceled ? '填入已取消，已写入的内容保留在原草稿。' : '填入失败，请检查编辑器后重试。';
+                if (!canceled) console.error('[发布模板助手]', error);
+            } finally {
+                controller.abort();
+                activeFill = null;
+                if (!signal.aborted) resetTimer = setTimeout(() => {
+                    label.textContent = '填入编辑器';
+                    button.disabled = false;
+                }, 1500);
+            }
+        });
+    }
 
+    function ensurePanelStyles() {
         if (!document.getElementById('hb-tpl-style')) {
             const style = document.createElement('style');
             style.id = 'hb-tpl-style';
@@ -1054,6 +1197,13 @@
         border-top: 1px solid var(--hb-line);
       }
       #hb-tpl-panel .hb-actions .hb-button { min-width: 0; }
+      #hb-fill-result {
+        grid-column: 1 / -1;
+        color: var(--hb-muted);
+        font-size: 12px;
+        overflow-wrap: anywhere;
+      }
+      #hb-fill-result:empty { display: none; }
       #hb-template-dialog {
         position: fixed;
         inset: auto;
@@ -1108,38 +1258,151 @@
     `;
             document.head.appendChild(style);
         }
+    }
 
-        // 根据 fields 生成表单 HTML
-        const fieldHTML = (f) => {
-            const groupClass = f.group ? ` grp-${f.group}` : '';
-            const relationClass = f.pick ? ' hb-relation-field' : '';
-            const wrap = (inner) => {
-                return `<div class="hb-field${groupClass}${relationClass}"><label class="hb-label" for="fld-${f.key}">${f.label}</label>${inner}</div>`;
-            };
-            if (f.type === 'text') {
-                const input = `<input id="fld-${f.key}" ${f.attr || ''} ${f.pick ? `aria-describedby="hb-limit-${f.key}"` : ''} placeholder="${f.ph || ''}">`;
-                if (f.pick) return wrap(`
-                    <div class="hb-row hb-relation-entry">
-                        ${input}
-                        <span><button type="button" class="hb-button hb-relation-add" disabled>${panelIcon('plus')}<span>添加</span></button></span>
-                        <button type="button" class="hb-pick">从列表选</button>
-                    </div>
-                    <span class="hb-relation-limit" id="hb-limit-${f.key}"></span>
-                    <span class="hb-relation-status" role="status"></span>
-                    <ol class="hb-relation-list" role="list" aria-label="${f.label}已选条目"></ol>`);
-                return wrap(input);
-            }
-            if (f.type === 'textarea') return wrap(`<textarea id="fld-${f.key}" placeholder="${f.ph || ''}"></textarea>`);
-            if (f.type === 'select') {
-                const opts = f.opts.map((o, i) => `<option value="${o}">${(f.optLabels || f.opts)[i]}</option>`).join('');
-                return wrap(`<select id="fld-${f.key}">${opts}</select>`);
-            }
-            if (f.type === 'checkbox') {
-                const boxes = f.opts.map((o) => `<label class="hb-check"><input type="checkbox" value="${o}">${o}</label>`).join('');
-                return `<fieldset class="hb-field${groupClass}" id="fld-${f.key}"><legend>${f.label}</legend><div class="hb-checks">${boxes}</div></fieldset>`;
-            }
-            return '';
+    // 根据 fields 生成表单 HTML
+    function renderPanelField(f) {
+        const groupClass = f.group ? ` grp-${f.group}` : '';
+        const relationClass = f.pick ? ' hb-relation-field' : '';
+        const wrap = (inner) => {
+            return `<div class="hb-field${groupClass}${relationClass}"><label class="hb-label" for="fld-${f.key}">${f.label}</label>${inner}</div>`;
         };
+        if (f.type === 'text') {
+            const input = `<input id="fld-${f.key}" ${f.attr || ''} ${f.pick ? `aria-describedby="hb-limit-${f.key}"` : ''} placeholder="${f.ph || ''}">`;
+            if (f.pick) return wrap(`
+                <div class="hb-row hb-relation-entry">
+                    ${input}
+                    <span><button type="button" class="hb-button hb-relation-add" disabled>${panelIcon('plus')}<span>添加</span></button></span>
+                    <button type="button" class="hb-pick">从列表选</button>
+                </div>
+                <span class="hb-relation-limit" id="hb-limit-${f.key}"></span>
+                <span class="hb-relation-status" role="status"></span>
+                <ol class="hb-relation-list" role="list" aria-label="${f.label}已选条目"></ol>`);
+            return wrap(input);
+        }
+        if (f.type === 'textarea') return wrap(`<textarea id="fld-${f.key}" placeholder="${f.ph || ''}"></textarea>`);
+        if (f.type === 'select') {
+            const opts = f.opts.map((o, i) => `<option value="${o}">${(f.optLabels || f.opts)[i]}</option>`).join('');
+            return wrap(`<select id="fld-${f.key}">${opts}</select>`);
+        }
+        if (f.type === 'checkbox') {
+            const boxes = f.opts.map((o) => `<label class="hb-check"><input type="checkbox" value="${o}">${o}</label>`).join('');
+            return `<fieldset class="hb-field${groupClass}" id="fld-${f.key}"><legend>${f.label}</legend><div class="hb-checks">${boxes}</div></fieldset>`;
+        }
+        return '';
+    }
+
+    function bindTemplateForm(fields, p, $) {
+        // 内容声明联动显示转载/原创分组
+        const declSel = $('fld-contentDecl');
+        const refreshGroups = () => {
+            if (!declSel) return;
+            const v = declSel.value;
+            p.querySelectorAll('.grp-reprint').forEach((e) => (e.style.display = v === '转载' ? 'block' : 'none'));
+            p.querySelectorAll('.grp-original').forEach((e) => (e.style.display = v === '原创' ? 'block' : 'none'));
+        };
+        if (declSel) declSel.addEventListener('change', refreshGroups);
+        refreshGroups();
+
+        const relations = new Map(fields.filter((field) => field.pick).map((field) => [
+            field.key, createRelationField(field, $(`fld-${field.key}`).closest('.hb-field')),
+        ]));
+
+        // 读表单 → 模板对象
+        const readForm = (commitRelations = true) => {
+            const t = {};
+            fields.forEach((f) => {
+                if (f.type === 'checkbox') {
+                    t[f.key] = [...p.querySelectorAll(`#fld-${f.key} input:checked`)].map((c) => c.value);
+                } else if (f.pick) {
+                    t[f.key] = relations.get(f.key).read(commitRelations);
+                } else {
+                    t[f.key] = $(`fld-${f.key}`).value;
+                }
+            });
+            return t;
+        };
+
+        // 模板字段 → 写回表单
+        const writeForm = (t) => {
+            fields.forEach((f) => {
+                if (f.type === 'checkbox') {
+                    p.querySelectorAll(`#fld-${f.key} input`).forEach((c) => (c.checked = (t[f.key] || []).includes(c.value)));
+                } else if (f.pick) {
+                    relations.get(f.key).write(t[f.key]);
+                } else if ($(`fld-${f.key}`)) {
+                    $(`fld-${f.key}`).value = t[f.key] || '';
+                }
+            });
+            refreshGroups();
+        };
+        return { readForm, writeForm };
+    }
+
+    function bindTemplateDialog(dialog, panelSignal) {
+        const $ = (id) => dialog.querySelector('#' + id);
+        const nameInput = $('hb-dialog-name');
+        const dialogForm = dialog.querySelector('form');
+        const confirmButton = $('hb-dialog-confirm');
+        let finishDialog;
+        const closeTemplateDialog = (result) => {
+            if (!dialog.open) return;
+            dialog.close();
+            positionPanelPopups();
+            finishDialog?.(result);
+            finishDialog = null;
+        };
+        nameInput.addEventListener('input', () => nameInput.setCustomValidity(''));
+        nameInput.addEventListener('keydown', (event) => {
+            if (event.key !== 'Enter' || event.isComposing) return;
+            event.preventDefault();
+            dialogForm.requestSubmit(confirmButton);
+        });
+        dialogForm.addEventListener('submit', (event) => {
+            event.preventDefault();
+            if (event.submitter !== confirmButton) {
+                closeTemplateDialog(null);
+                return;
+            }
+            const name = nameInput.value.trim();
+            if (nameInput.required && !name) {
+                nameInput.setCustomValidity('请输入模板名称。');
+                nameInput.reportValidity();
+                return;
+            }
+            closeTemplateDialog(name);
+        });
+        dialog.addEventListener('cancel', (event) => {
+            event.preventDefault();
+            closeTemplateDialog(null);
+        });
+        panelSignal.addEventListener('abort', () => closeTemplateDialog(null), { once: true });
+
+        return ({ title, message, actionLabel, name, nameRequired = false }) => {
+            if (dialog.open) return Promise.resolve(null);
+            const showName = name !== undefined;
+            $('hb-dialog-title').textContent = title;
+            $('hb-dialog-message').textContent = message;
+            confirmButton.textContent = actionLabel;
+            $('hb-dialog-name-field').hidden = !showName;
+            nameInput.disabled = !showName;
+            nameInput.required = nameRequired;
+            nameInput.value = name || '';
+            nameInput.setCustomValidity('');
+            dialog.showModal();
+            positionPanelPopups();
+            if (showName) {
+                nameInput.focus();
+                nameInput.select();
+            } else $('hb-dialog-cancel').focus();
+            return new Promise((resolve) => { finishDialog = resolve; });
+        };
+    }
+
+    function buildPanel(pageType, adapter) {
+        if (document.getElementById('hb-tpl-ui')) return;
+
+        ensurePanelStyles();
 
         const root = document.createElement('div');
         root.id = 'hb-tpl-ui';
@@ -1180,13 +1443,14 @@
           </div>
         </header>
         <div class="hb-fields">
-          ${adapter.fields.map(fieldHTML).join('')}
+          ${adapter.fields.map(renderPanelField).join('')}
         </div>
         <footer class="hb-actions">
           <button type="button" class="hb-button hb-fill" id="tpl-fill">${panelIcon('fill')}<span id="tpl-fill-label">填入编辑器</span></button>
           <button type="button" class="hb-button" id="tpl-save">${panelIcon('save')}<span>保存模板</span></button>
           <button type="button" class="hb-button" id="tpl-read">${panelIcon('read')}<span>读取页面内容</span></button>
           <button type="button" class="hb-button" id="tpl-export">${panelIcon('export')}<span>导出 JSON</span></button>
+          <span id="hb-fill-result" role="status"></span>
         </footer>
       </section>
       <dialog id="hb-template-dialog" aria-labelledby="hb-dialog-title" aria-describedby="hb-dialog-message">
@@ -1241,51 +1505,10 @@
         panelObserver.observe(p);
         panelSignal.addEventListener('abort', () => panelObserver.disconnect(), { once: true });
 
-        // 内容声明联动显示转载/原创分组
-        const declSel = $('fld-contentDecl');
-        const refreshGroups = () => {
-            if (!declSel) return;
-            const v = declSel.value;
-            p.querySelectorAll('.grp-reprint').forEach((e) => (e.style.display = v === '转载' ? 'block' : 'none'));
-            p.querySelectorAll('.grp-original').forEach((e) => (e.style.display = v === '原创' ? 'block' : 'none'));
-        };
-        if (declSel) declSel.addEventListener('change', refreshGroups);
-        refreshGroups();
-
-        const relations = new Map(adapter.fields.filter((field) => field.pick).map((field) => [
-            field.key, createRelationField(field, $(`fld-${field.key}`).closest('.hb-field')),
-        ]));
-
-        // 读表单 → 模板对象
-        const readForm = (commitRelations = true) => {
-            const t = {};
-            adapter.fields.forEach((f) => {
-                if (f.type === 'checkbox') {
-                    t[f.key] = [...p.querySelectorAll(`#fld-${f.key} input:checked`)].map((c) => c.value);
-                } else if (f.pick) {
-                    t[f.key] = relations.get(f.key).read(commitRelations);
-                } else {
-                    t[f.key] = $(`fld-${f.key}`).value;
-                }
-            });
-            return t;
-        };
-
-        // 模板字段 → 写回表单
-        const writeForm = (t) => {
-            adapter.fields.forEach((f) => {
-                if (f.type === 'checkbox') {
-                    p.querySelectorAll(`#fld-${f.key} input`).forEach((c) => (c.checked = (t[f.key] || []).includes(c.value)));
-                } else if (f.pick) {
-                    relations.get(f.key).write(t[f.key]);
-                } else if ($(`fld-${f.key}`)) {
-                    $(`fld-${f.key}`).value = t[f.key] || '';
-                }
-            });
-            refreshGroups();
-        };
+        const { readForm, writeForm } = bindTemplateForm(adapter.fields, p, $);
 
         let selectedTemplate;
+        let formTemplateRevision;
         const renderTemplateChoices = (templates, selectedId) => {
             selectedTemplate = templates.find(({ id }) => id === selectedId);
             $('tpl-select-current').textContent = selectedTemplate?.name || '新建';
@@ -1318,16 +1541,18 @@
             if (selectedId === undefined) return;
             try {
                 refreshSelect(selectedId);
+                formTemplateRevision = selectedTemplate?.revision;
                 if (selectedTemplate) writeForm(selectedTemplate.fields);
             } catch (error) { alert(error.message); }
         });
 
         document.addEventListener('hb-template-undo', (event) => {
-            const { type, id, restored, replacedFields } = event.detail;
+            const { type, id, restored, replacedFields, replacedRevision } = event.detail;
             if (type !== pageType) return;
             const pendingEntry = [...p.querySelectorAll('.hb-relation-entry input')].some((input) => input.value.trim());
             const showRestoredFields = id === selectedTemplate?.id && replacedFields && !pendingEntry &&
                 JSON.stringify(readForm(false)) === JSON.stringify(replacedFields);
+            if (id === selectedTemplate?.id && formTemplateRevision === replacedRevision) formTemplateRevision = restored.revision;
             refreshSelect();
             if (showRestoredFields) writeForm(restored.fields);
         }, { signal: panelSignal });
@@ -1351,62 +1576,7 @@
             URL.revokeObjectURL(a.href);
         });
 
-        const nameInput = $('hb-dialog-name');
-        const dialogForm = dialog.querySelector('form');
-        const confirmButton = $('hb-dialog-confirm');
-        let finishDialog;
-        const closeTemplateDialog = (result) => {
-            if (!dialog.open) return;
-            dialog.close();
-            positionPanelPopups();
-            finishDialog?.(result);
-            finishDialog = null;
-        };
-        nameInput.addEventListener('input', () => nameInput.setCustomValidity(''));
-        nameInput.addEventListener('keydown', (event) => {
-            if (event.key !== 'Enter' || event.isComposing) return;
-            event.preventDefault();
-            dialogForm.requestSubmit(confirmButton);
-        });
-        dialogForm.addEventListener('submit', (event) => {
-            event.preventDefault();
-            if (event.submitter !== confirmButton) {
-                closeTemplateDialog(null);
-                return;
-            }
-            const name = nameInput.value.trim();
-            if (nameInput.required && !name) {
-                nameInput.setCustomValidity('请输入模板名称。');
-                nameInput.reportValidity();
-                return;
-            }
-            closeTemplateDialog(name);
-        });
-        dialog.addEventListener('cancel', (event) => {
-            event.preventDefault();
-            closeTemplateDialog(null);
-        });
-        panelSignal.addEventListener('abort', () => closeTemplateDialog(null), { once: true });
-
-        const confirmTemplateAction = ({ title, message, actionLabel, name, nameRequired = false }) => {
-            if (dialog.open) return Promise.resolve(null);
-            const showName = name !== undefined;
-            $('hb-dialog-title').textContent = title;
-            $('hb-dialog-message').textContent = message;
-            confirmButton.textContent = actionLabel;
-            $('hb-dialog-name-field').hidden = !showName;
-            nameInput.disabled = !showName;
-            nameInput.required = nameRequired;
-            nameInput.value = name || '';
-            nameInput.setCustomValidity('');
-            dialog.showModal();
-            positionPanelPopups();
-            if (showName) {
-                nameInput.focus();
-                nameInput.select();
-            } else $('hb-dialog-cancel').focus();
-            return new Promise((resolve) => { finishDialog = resolve; });
-        };
+        const confirmTemplateAction = bindTemplateDialog(dialog, panelSignal);
 
         const templateActions = {
             create: { title: '新建模板', actionLabel: '保存', message: '名称留空时使用标题。', name: '' },
@@ -1422,6 +1592,11 @@
                 if (action !== 'create' && !before) {
                     refreshSelect('');
                     alert('该模板已不存在。');
+                    return;
+                }
+                if (action === 'overwrite' && before.revision !== formTemplateRevision) {
+                    refreshSelect();
+                    alert('模板已更新，请在顶部重新选择该模板后再覆盖。');
                     return;
                 }
                 const options = { ...templateActions[action] };
@@ -1442,6 +1617,7 @@
                         fields,
                     };
                     saveTpls(pageType, [...templates, entry]);
+                    formTemplateRevision = entry.revision;
                     refreshSelect(entry.id);
                     return;
                 }
@@ -1462,6 +1638,7 @@
                     templates[index] = after;
                 }
                 saveTpls(pageType, templates);
+                if (!after || formTemplateRevision === before.revision) formTemplateRevision = after?.revision;
                 refreshSelect(after?.id || '');
                 if (!after) select.focus();
                 const label = { rename: '已重命名', delete: '已删除', overwrite: '已覆盖' }[action];
@@ -1475,20 +1652,7 @@
             if (id === 'tpl-del') runTemplateAction('delete');
         });
 
-        $('tpl-fill').addEventListener('click', async () => {
-            const btn = $('tpl-fill');
-            const label = $('tpl-fill-label');
-            label.textContent = '填充中…';
-            btn.disabled = true;
-            try {
-                await adapter.apply(readForm());
-                label.textContent = '已填入';
-            } catch (e) {
-                console.error('[发布模板助手]', e);
-                label.textContent = '出错';
-            }
-            setTimeout(() => { label.textContent = '填入编辑器'; btn.disabled = false; }, 1500);
-        });
+        bindFillButton($('tpl-fill'), $('tpl-fill-label'), $('hb-fill-result'), adapter, readForm, panelSignal);
 
         const setPanelOpen = (open) => {
             if (!open) {
@@ -1530,8 +1694,8 @@
 
     async function setup() {
         const type = detectPageType();
-        if (type === builtFor) return; // 同类型页面内跳转（如 new→草稿id），面板保留
         const seq = ++setupSeq;
+        if (type && type === builtFor) return; // 同类型页面内跳转（如 new→草稿id），面板保留
         teardown();
         if (!type) return;
         const adapter = ADAPTERS[type];
@@ -1542,14 +1706,17 @@
         // 等编辑器渲染完成
         const ready = await waitFor(
             () => document.querySelector('.creator-editor__form-label') || document.querySelector('.ProseMirror'),
-            15000, 400
+            15000, 400, () => seq === setupSeq && detectPageType() === type,
         );
-        if (!ready || seq !== setupSeq) return; // 超时，或等待期间又发生了跳转
+        if (!ready || seq !== setupSeq || detectPageType() !== type) return;
         builtFor = type;
         buildPanel(type, adapter);
     }
 
-    const onRoute = () => setTimeout(setup, 0);
+    const onRoute = () => {
+        if (activeFill && activeFill.path !== location.pathname) activeFill.controller.abort();
+        setTimeout(setup, 0);
+    };
     const origPush = history.pushState;
     history.pushState = function (...args) { origPush.apply(this, args); onRoute(); };
     const origReplace = history.replaceState;
