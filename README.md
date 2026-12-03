@@ -6,14 +6,14 @@
 
 安装 [Tampermonkey](https://www.tampermonkey.net/) 后，点击下方任一徽章安装脚本。
 
-[![在 Greasy Fork 安装](https://img.shields.io/badge/Greasy%20Fork-安装-670000?logo=greasyfork&logoColor=white)](https://greasyfork.org/zh-CN/scripts/586430)
+[![在 Greasy Fork 安装](<https://img.shields.io/badge/Greasy%20Fork-安装-670000?logo=greasyfork&logoColor=white>)](https://greasyfork.org/zh-CN/scripts/586430)
 [![在 GitHub 安装](https://img.shields.io/badge/GitHub-安装-24292F?logo=github&logoColor=white)](https://github.com/KaRuichin/heybox-publish-templates/raw/main/heybox-publish-templates.user.js)
 
 ## 使用
 
 打开小黑盒创作中心的图文发布页，点击右下角的「图文模板」。
 
-1. **新建模板**：在面板顶部选择「新建」，填写内容后点击「保存模板」。在弹窗里输入名称，再点击「保存」。名称留空时使用标题。
+1. **✨ 新建模板**：在面板顶部选择「新建」，填写内容后点击「保存模板」。在弹窗里输入名称，再点击「保存」。名称留空时使用标题。
 2. ⚡ **填充草稿**：在顶部选中模板，点击「填入编辑器」。检查填充结果，图片需手动上传。
 3. 🗂️ **修改模板**：选中已有模板并修改内容，点击「保存模板」，再点「确认覆盖」。重命名和删除在顶部的「管理」菜单中。覆盖、重命名或删除后，15 秒内可以点击面板旁的「撤回」。
 
