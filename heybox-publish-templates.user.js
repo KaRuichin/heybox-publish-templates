@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         小黑盒发布模板助手
 // @namespace    https://github.com/KaRuichin/heybox-publish-templates
-// @version      2.3.1
+// @version      2.4.0
 // @description  为小黑盒创作发布页注入模板面板，一键填充。支持图文（已完成）/文章（预留）/视频（预留）
 // @author       you
 // @match        https://www.xiaoheihe.cn/*
@@ -329,49 +329,195 @@
     /* =======================================================================
      *  面板 UI（根据 adapter.fields 动态生成，文章/视频将来自动复用）
      * ===================================================================== */
+    const themeKey = 'heybox_templates_theme';
+    const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+
+    function applyPanelTheme(root, preference) {
+        root.dataset.theme = preference === 'auto' ? (systemTheme.matches ? 'dark' : 'light') : preference;
+    }
+
+    systemTheme.addEventListener('change', () => {
+        const root = document.getElementById('hb-tpl-ui');
+        if (root?.querySelector('#hb-tpl-theme')?.value === 'auto') applyPanelTheme(root, 'auto');
+    });
+
     function buildPanel(pageType, adapter) {
-        if (document.getElementById('hb-tpl-panel')) return;
+        if (document.getElementById('hb-tpl-ui')) return;
 
         if (!document.getElementById('hb-tpl-style')) {
             const style = document.createElement('style');
             style.id = 'hb-tpl-style';
             style.textContent = `
-      #hb-tpl-toggle{position:fixed;right:16px;bottom:96px;z-index:99998;background:#222;color:#fff;
-        border:none;border-radius:22px;padding:10px 16px;cursor:pointer;font-size:14px;box-shadow:0 2px 10px rgba(0,0,0,.25)}
-      #hb-tpl-panel{position:fixed;right:16px;bottom:140px;z-index:99999;width:360px;max-height:78vh;overflow:auto;
-        background:#fff;border:1px solid #e5e5e5;border-radius:12px;box-shadow:0 6px 26px rgba(0,0,0,.18);
-        padding:14px;font-size:13px;color:#333;display:none}
-      #hb-tpl-panel h3{margin:0 0 10px;font-size:15px}
-      #hb-tpl-panel label{display:block;margin:8px 0 3px;font-weight:600;color:#555}
-      #hb-tpl-panel input,#hb-tpl-panel select,#hb-tpl-panel textarea{width:100%;box-sizing:border-box;
-        border:1px solid #ddd;border-radius:6px;padding:6px 8px;font-size:13px}
-      #hb-tpl-panel textarea{min-height:80px;resize:vertical}
-      #hb-tpl-panel .row{display:flex;gap:8px}
-      #hb-tpl-panel .chk{display:inline-flex;align-items:center;gap:4px;font-weight:400;margin-right:10px}
-      #hb-tpl-panel .chk input{width:auto}
-      #hb-tpl-panel .btns{display:flex;gap:8px;margin-top:12px}
-      #hb-tpl-panel button{border:none;border-radius:6px;padding:8px 10px;cursor:pointer;font-size:13px}
-      .hb-fill{background:#3b82f6;color:#fff;flex:1}
-      .hb-save{background:#10b981;color:#fff}
-      .hb-del{background:#ef4444;color:#fff}
-      .hb-pick{background:#6366f1;color:#fff;white-space:nowrap}
-      .hb-read{background:#f59e0b;color:#fff;flex:1}
-      .hb-export{background:#64748b;color:#fff;flex:1}
-      #hb-tpl-panel .grp-reprint,#hb-tpl-panel .grp-original{display:none;border-left:2px solid #eee;padding-left:8px;margin-top:6px}
-      #hb-tpl-close{position:absolute;right:10px;top:10px;background:transparent;color:#999;font-size:18px;padding:0}
+      #hb-tpl-ui {
+        color-scheme: light;
+        --hb-surface: #fff;
+        --hb-inset: #f6f8fc;
+        --hb-text: #182338;
+        --hb-muted: #526179;
+        --hb-line: #d5deeb;
+        --hb-control-line: #8292ab;
+        --hb-accent: #254fc0;
+        --hb-accent-text: #fff;
+        --hb-hover: #e9effb;
+        --hb-primary-hover: #1e409e;
+        --hb-danger: #aa253e;
+        --hb-shadow: 0 12px 36px #18233829;
+        --hb-edge: 16px;
+        --hb-toggle-bottom: 96px;
+        --hb-panel-bottom: calc(var(--hb-toggle-bottom) + 48px);
+        --hb-padding: 16px;
+        color: var(--hb-text);
+        font: 14px/1.45 system-ui, sans-serif;
+      }
+      #hb-tpl-ui[data-theme="dark"] {
+        color-scheme: dark;
+        --hb-surface: #172135;
+        --hb-inset: #111a2b;
+        --hb-text: #eff4ff;
+        --hb-muted: #afbdd4;
+        --hb-line: #344461;
+        --hb-control-line: #778bad;
+        --hb-accent: #a7baff;
+        --hb-accent-text: #101d3c;
+        --hb-hover: #263553;
+        --hb-primary-hover: #c0ceff;
+        --hb-danger: #ffabb9;
+        --hb-shadow: 0 12px 36px #0008;
+      }
+      #hb-tpl-ui button, #hb-tpl-ui select, #hb-tpl-ui input, #hb-tpl-ui textarea {
+        box-sizing: border-box;
+        color: var(--hb-text);
+        font: inherit;
+      }
+      #hb-tpl-ui button {
+        min-height: 34px;
+        padding: 5px 10px;
+        border: 1px solid var(--hb-line);
+        border-radius: 8px;
+        background: var(--hb-surface);
+        font-weight: 600;
+        cursor: pointer;
+      }
+      #hb-tpl-ui button:not(:disabled):hover { background: var(--hb-hover); }
+      #hb-tpl-ui button:disabled { opacity: .65; cursor: default; }
+      #hb-tpl-ui button:focus-visible, #hb-tpl-ui :is(select, input, textarea):focus-visible {
+        outline: 2px solid var(--hb-accent);
+        outline-offset: 2px;
+      }
+      #hb-tpl-ui :is(#hb-tpl-toggle, .hb-fill) {
+        border-color: transparent;
+        background: var(--hb-accent);
+        color: var(--hb-accent-text);
+      }
+      #hb-tpl-ui :is(#hb-tpl-toggle, .hb-fill):not(:disabled):hover {
+        background: var(--hb-primary-hover);
+      }
+      #hb-tpl-toggle {
+        position: fixed;
+        right: var(--hb-edge);
+        bottom: var(--hb-toggle-bottom);
+        z-index: 99998;
+        box-shadow: var(--hb-shadow);
+      }
+      #hb-tpl-panel {
+        position: fixed;
+        right: var(--hb-edge);
+        bottom: var(--hb-panel-bottom);
+        z-index: 99999;
+        display: flex;
+        flex-direction: column;
+        box-sizing: border-box;
+        width: min(400px, calc(100% - 2 * var(--hb-edge)));
+        max-height: calc(100vh - var(--hb-panel-bottom) - var(--hb-edge));
+        max-height: calc(100dvh - var(--hb-panel-bottom) - var(--hb-edge));
+        overflow: hidden;
+        border: 1px solid var(--hb-line);
+        border-radius: 16px;
+        background: var(--hb-surface);
+        box-shadow: var(--hb-shadow);
+      }
+      #hb-tpl-panel[hidden] { display: none; }
+      #hb-tpl-panel .hb-header, #hb-tpl-panel .hb-actions {
+        flex: none;
+        padding: 10px var(--hb-padding);
+      }
+      #hb-tpl-panel .hb-header { border-bottom: 1px solid var(--hb-line); }
+      #hb-tpl-panel .hb-heading, #hb-tpl-panel .hb-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      #hb-tpl-panel .hb-heading { margin-bottom: 6px; }
+      #hb-tpl-panel h3 {
+        flex: 1;
+        margin: 0;
+        color: var(--hb-text);
+        font: 700 17px/1.3 system-ui, sans-serif;
+      }
+      #hb-tpl-ui #hb-tpl-close { width: 32px; min-height: 32px; padding: 0; font-size: 18px; }
+      #hb-tpl-ui #hb-tpl-theme { width: auto; }
+      #hb-tpl-panel .hb-fields {
+        min-height: 0;
+        overflow: auto;
+        overscroll-behavior: contain;
+        padding: 12px var(--hb-padding);
+        background: var(--hb-inset);
+      }
+      #hb-tpl-panel .hb-field + .hb-field { margin-top: 12px; }
+      #hb-tpl-panel :is(.hb-label, legend) {
+        display: block;
+        margin-bottom: 4px;
+        color: var(--hb-muted);
+        font-weight: 600;
+      }
+      #hb-tpl-panel :is(select, textarea, input:not([type="checkbox"])) {
+        width: 100%;
+        min-width: 0;
+        min-height: 34px;
+        padding: 5px 8px;
+        border: 1px solid var(--hb-control-line);
+        border-radius: 8px;
+        background: var(--hb-surface);
+      }
+      #hb-tpl-panel :is(input, textarea)::placeholder { color: var(--hb-muted); opacity: 1; }
+      #hb-tpl-panel textarea { display: block; min-height: 88px; resize: vertical; }
+      #hb-tpl-panel fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+      #hb-tpl-panel .hb-checks { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+      #hb-tpl-panel .hb-check { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+      #hb-tpl-panel .hb-check input { margin: 0; accent-color: var(--hb-accent); }
+      #hb-tpl-panel .hb-row button { flex: none; }
+      #hb-tpl-panel .hb-delete { color: var(--hb-danger); }
+      #hb-tpl-panel .grp-reprint, #hb-tpl-panel .grp-original {
+        display: none;
+        padding-left: 10px;
+        border-left: 2px solid var(--hb-line);
+      }
+      #hb-tpl-panel .hb-actions {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px 8px;
+        border-top: 1px solid var(--hb-line);
+      }
+      @media (max-width: 420px), (max-height: 540px) {
+        #hb-tpl-ui { --hb-edge: 8px; --hb-padding: 10px; }
+      }
+      @media (max-height: 540px) {
+        #hb-tpl-ui { --hb-toggle-bottom: 8px; }
+        #hb-tpl-panel .hb-header, #hb-tpl-panel .hb-actions { padding-block: 6px; }
+      }
     `;
             document.head.appendChild(style);
         }
 
         // 根据 fields 生成表单 HTML
         const fieldHTML = (f) => {
+            const groupClass = f.group ? ` grp-${f.group}` : '';
             const wrap = (inner) => {
-                const cls = f.group ? `grp-${f.group}` : '';
-                return `<div class="fld ${cls}" data-key="${f.key}"><label>${f.label}</label>${inner}</div>`;
+                return `<div class="hb-field${groupClass}"><label class="hb-label" for="fld-${f.key}">${f.label}</label>${inner}</div>`;
             };
             if (f.type === 'text') {
                 const input = `<input id="fld-${f.key}" ${f.attr || ''} placeholder="${f.ph || ''}">`;
-                if (f.pick) return wrap(`<div class="row">${input}<button class="hb-pick" data-key="${f.key}" style="flex:0 0 auto">从列表选</button></div>`);
+                if (f.pick) return wrap(`<div class="hb-row">${input}<button type="button" class="hb-pick" data-key="${f.key}">从列表选</button></div>`);
                 return wrap(input);
             }
             if (f.type === 'textarea') return wrap(`<textarea id="fld-${f.key}" placeholder="${f.ph || ''}"></textarea>`);
@@ -380,43 +526,60 @@
                 return wrap(`<select id="fld-${f.key}">${opts}</select>`);
             }
             if (f.type === 'checkbox') {
-                const boxes = f.opts.map((o) => `<label class="chk"><input type="checkbox" value="${o}">${o}</label>`).join('');
-                return wrap(`<div id="fld-${f.key}">${boxes}</div>`);
+                const boxes = f.opts.map((o) => `<label class="hb-check"><input type="checkbox" value="${o}">${o}</label>`).join('');
+                return `<fieldset class="hb-field${groupClass}" id="fld-${f.key}"><legend>${f.label}</legend><div class="hb-checks">${boxes}</div></fieldset>`;
             }
             return '';
         };
 
-        const toggle = document.createElement('button');
-        toggle.id = 'hb-tpl-toggle';
-        toggle.textContent = `📋 ${adapter.label}模板`;
-        document.body.appendChild(toggle);
-
-        const p = document.createElement('div');
-        p.id = 'hb-tpl-panel';
-        p.innerHTML = `
-      <button id="hb-tpl-close">×</button>
-      <h3>${adapter.label}发布模板</h3>
-      <label>选择已存模板</label>
-      <div class="row">
-        <select id="tpl-select"><option value="">— 新建 —</option></select>
-        <button class="hb-del" id="tpl-del" style="flex:0 0 auto">删除</button>
-      </div>
-      <label>模板名称</label>
-      <input id="tpl-name" maxlength="20" placeholder="留空则以标题命名">
-      ${adapter.fields.map(fieldHTML).join('')}
-      <div class="btns">
-        <button class="hb-fill" id="tpl-fill">⚡ 填入编辑器</button>
-        <button class="hb-save" id="tpl-save">💾 保存模板</button>
-      </div>
-      <div class="btns">
-        <button class="hb-read" id="tpl-read">📥 读取页面内容</button>
-        <button class="hb-export" id="tpl-export">📤 导出JSON</button>
-      </div>
-      <div style="margin-top:8px;color:#999;font-size:12px">新建时“选择模板”留空；选中已有模板则覆盖保存（可改名）。“读取页面内容”会把当前编辑器已填的内容抓到上方表单。</div>
+        const root = document.createElement('div');
+        root.id = 'hb-tpl-ui';
+        root.innerHTML = `
+      <button type="button" id="hb-tpl-toggle" aria-controls="hb-tpl-panel" aria-expanded="false">${adapter.label}模板</button>
+      <section id="hb-tpl-panel" aria-labelledby="hb-tpl-title" hidden>
+        <header class="hb-header">
+          <div class="hb-heading">
+            <h3 id="hb-tpl-title">${adapter.label}发布模板</h3>
+            <select id="hb-tpl-theme" aria-label="主题">
+              <option value="auto">自动</option>
+              <option value="light">浅色</option>
+              <option value="dark">深色</option>
+            </select>
+            <button type="button" id="hb-tpl-close" aria-label="关闭模板面板">×</button>
+          </div>
+          <label class="hb-label" for="tpl-select">选择已存模板</label>
+          <div class="hb-row">
+            <select id="tpl-select"><option value="">— 新建 —</option></select>
+            <button type="button" class="hb-delete" id="tpl-del">删除</button>
+          </div>
+        </header>
+        <div class="hb-fields">
+          <div class="hb-field">
+            <label class="hb-label" for="tpl-name">模板名称</label>
+            <input id="tpl-name" maxlength="20" placeholder="留空则以标题命名">
+          </div>
+          ${adapter.fields.map(fieldHTML).join('')}
+        </div>
+        <footer class="hb-actions">
+          <button type="button" class="hb-fill" id="tpl-fill">填入编辑器</button>
+          <button type="button" id="tpl-save">保存模板</button>
+          <button type="button" id="tpl-read">读取页面内容</button>
+          <button type="button" id="tpl-export">导出 JSON</button>
+        </footer>
+      </section>
     `;
-        document.body.appendChild(p);
-
-        const $ = (id) => p.querySelector('#' + id);
+        const $ = (id) => root.querySelector('#' + id);
+        const p = $('hb-tpl-panel');
+        const toggle = $('hb-tpl-toggle');
+        const theme = $('hb-tpl-theme');
+        const savedTheme = GM_getValue(themeKey, 'auto');
+        theme.value = ['light', 'dark'].includes(savedTheme) ? savedTheme : 'auto';
+        applyPanelTheme(root, theme.value);
+        theme.addEventListener('change', () => {
+            applyPanelTheme(root, theme.value);
+            GM_setValue(themeKey, theme.value);
+        });
+        document.body.appendChild(root);
 
         // 内容声明联动显示转载/原创分组
         const declSel = $('fld-contentDecl');
@@ -534,13 +697,22 @@
                 console.error('[发布模板助手]', e);
                 btn.textContent = '❌ 出错';
             }
-            setTimeout(() => { btn.textContent = '⚡ 填入编辑器'; btn.disabled = false; }, 1500);
+            setTimeout(() => { btn.textContent = '填入编辑器'; btn.disabled = false; }, 1500);
         });
 
-        toggle.addEventListener('click', () => {
-            p.style.display = p.style.display === 'none' ? 'block' : 'none';
+        const setPanelOpen = (open) => {
+            p.hidden = !open;
+            toggle.setAttribute('aria-expanded', String(open));
+            (open ? $('hb-tpl-close') : toggle).focus();
+        };
+        toggle.addEventListener('click', () => setPanelOpen(p.hidden));
+        $('hb-tpl-close').addEventListener('click', () => setPanelOpen(false));
+        p.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && !activePicker) {
+                e.stopPropagation();
+                setPanelOpen(false);
+            }
         });
-        $('hb-tpl-close').addEventListener('click', () => (p.style.display = 'none'));
     }
 
     /* =======================================================================
@@ -553,8 +725,7 @@
 
     function teardown() {
         stopPick();
-        document.getElementById('hb-tpl-panel')?.remove();
-        document.getElementById('hb-tpl-toggle')?.remove();
+        document.getElementById('hb-tpl-ui')?.remove();
         builtFor = null;
     }
 
