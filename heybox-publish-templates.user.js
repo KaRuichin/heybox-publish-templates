@@ -427,6 +427,7 @@
      *  面板 UI（根据 adapter.fields 动态生成，文章/视频将来自动复用）
      * ===================================================================== */
     const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+    // 新增面板按钮时优先复用线性图标，并提供文字或无障碍名称。
     const panelIcons = {
         templates: '<rect x="7" y="7" width="13" height="13" rx="2"/><path d="M16 4H6a2 2 0 0 0-2 2v10m6-5h7m-7 4h5"/>',
         auto: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/>',
@@ -442,6 +443,9 @@
         up: '<path d="M12 19V5m-5 5 5-5 5 5"/>',
         chevron: '<path d="m6 9 6 6 6-6"/>',
         community: '<path d="M5 6h14v12H5zM8 10h8m-8 4h5"/>',
+        hashtag: '<path d="M10 4 8 20m8-16-2 16M5 9h15M4 15h15"/>',
+        plus: '<path d="M12 5v14M5 12h14"/>',
+        rename: '<path d="m14 6 4 4M4 20l4.5-1L20 7.5 16.5 4 5 15.5z"/>',
     };
     const panelIcon = (name) => `<svg class="hb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
         stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${panelIcons[name]}</svg>`;
@@ -459,7 +463,7 @@
     });
 
     function bindMenu(trigger, menu, signal) {
-        const items = [...menu.querySelectorAll('button')];
+        const getItems = () => [...menu.querySelectorAll('button:not(:disabled)')];
         const close = (restoreFocus = false) => {
             if (menu.hidden) return;
             menu.hidden = true;
@@ -469,7 +473,7 @@
         const open = (item) => {
             menu.hidden = false;
             trigger.setAttribute('aria-expanded', 'true');
-            (item || menu.querySelector('[aria-checked="true"]') || items[0]).focus();
+            (item || menu.querySelector('[aria-checked="true"]') || getItems()[0])?.focus();
         };
         trigger.addEventListener('click', () => {
             if (menu.hidden) open();
@@ -478,9 +482,11 @@
         trigger.addEventListener('keydown', (event) => {
             if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
             event.preventDefault();
+            const items = getItems();
             open(event.key === 'ArrowUp' ? items.at(-1) : items[0]);
         });
         menu.addEventListener('keydown', (event) => {
+            const items = getItems();
             const index = items.indexOf(document.activeElement);
             switch (event.key) {
                 case 'ArrowDown': items[(index + 1) % items.length].focus(); break;
@@ -510,16 +516,29 @@
         const input = element.querySelector('input');
         const list = element.querySelector('ol');
         const status = element.querySelector('.hb-relation-status');
+        const hint = element.querySelector('.hb-relation-limit');
+        const addButton = element.querySelector('.hb-relation-add');
+        const addTarget = addButton.parentElement;
+        const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+        const inputNames = () => input.value.split(/[,，]/).map((name) => name.trim()).filter(Boolean);
         let items = [];
+
+        const updateAdd = () => {
+            const full = items.length >= field.max;
+            const message = full ? `列表已满（${items.length}/${field.max}）` : '';
+            addButton.disabled = full || !inputNames().length;
+            addTarget.title = message || (addButton.disabled ? '请先填写名称，名称不能为空' : '');
+            if (hint.textContent !== message) hint.textContent = message;
+        };
 
         const render = () => {
             const icons = field.pick === 'community' ? communityIcons() : null;
             const rows = items.map((name, index) => {
                 const row = document.createElement('li');
+                const avatar = document.createElement('span');
+                avatar.className = 'hb-relation-icon';
+                avatar.innerHTML = panelIcon(icons ? 'community' : 'hashtag');
                 if (icons) {
-                    const avatar = document.createElement('span');
-                    avatar.className = 'hb-community-icon';
-                    avatar.innerHTML = panelIcon('community');
                     const url = validIconURL(icons.get(name));
                     if (url) {
                         const img = document.createElement('img');
@@ -531,8 +550,8 @@
                         img.src = url;
                         avatar.append(img);
                     }
-                    row.append(avatar);
                 }
+                row.append(avatar);
                 const label = document.createElement('span');
                 label.className = 'hb-relation-name';
                 label.textContent = name;
@@ -547,6 +566,10 @@
                     const target = index + offset;
                     control.disabled = target < 0 || target >= items.length;
                     control.addEventListener('click', () => {
+                        const animate = offset && !reducedMotion.matches;
+                        const previousTop = animate ? new Map(items.map((item, i) => [
+                            item, list.children[i].getBoundingClientRect().top,
+                        ])) : null;
                         items.splice(index, 1);
                         if (offset) items.splice(target, 0, name);
                         status.textContent = offset ? `${name}已移至第 ${target + 1} 项` : `已移除${name}`;
@@ -554,28 +577,52 @@
                         const nextRow = list.children[Math.min(target, items.length - 1)];
                         const controls = nextRow?.querySelectorAll('button');
                         const next = controls?.[offset === -1 ? 0 : offset === 1 ? 1 : 2];
-                        (next && !next.disabled ? next : controls?.[2] || input).focus();
+                        (next && !next.disabled ? next : controls?.[2] || input).focus({ preventScroll: true });
+                        if (!previousTop) return;
+                        items.forEach((item, i) => {
+                            const row = list.children[i];
+                            const delta = previousTop.get(item) - row.getBoundingClientRect().top;
+                            if (delta) row.animate(
+                                [{ transform: `translateY(${delta}px)` }, { transform: 'translateY(0)' }],
+                                { duration: 160, easing: 'cubic-bezier(.2, .65, .3, 1)' },
+                            );
+                        });
                     });
                     row.append(control);
                 }
                 return row;
             });
             list.replaceChildren(...rows);
+            updateAdd();
         };
 
-        const add = (names) => {
+        const add = (names, picked = false) => {
             const incoming = names.map((name) => name.trim()).filter(Boolean);
+            const before = items.length;
             const unique = [...new Set([...items, ...incoming])];
             items = unique.slice(0, field.max);
-            status.textContent = unique.length > field.max ? `最多添加 ${field.max} 项` : '';
+            if (picked && items.length > before) {
+                status.textContent = `已添加「${items.at(-1)}」（${items.length}/${field.max}）`;
+            } else if (unique.length > field.max && !picked) {
+                status.textContent = `已添加 ${items.length - before} 项，超出上限的名称未加入`;
+            } else {
+                status.textContent = picked && incoming.length && items.includes(incoming[0])
+                    ? `「${incoming[0]}」已在列表中` : '';
+            }
             render();
         };
         const commitInput = () => {
-            if (!input.value.trim()) return;
-            add(input.value.split(/[,，]/));
+            const names = inputNames();
+            if (!names.length || items.length >= field.max) return;
             input.value = '';
+            add(names);
         };
-        element.querySelector('.hb-relation-add').addEventListener('click', commitInput);
+        addButton.addEventListener('click', () => {
+            commitInput();
+            input.focus({ preventScroll: true });
+        });
+        input.addEventListener('input', updateAdd);
+        updateAdd();
         input.addEventListener('keydown', (event) => {
             if (event.key !== 'Enter' || event.isComposing) return;
             event.preventDefault();
@@ -584,7 +631,7 @@
         const pick = element.querySelector('.hb-pick');
         pick.addEventListener('click', () => startPick(field.pick, (name, item) => {
             if (field.pick === 'community') rememberCommunityIcon(name, item);
-            add([name]);
+            add([name], true);
         }, pick));
         return {
             read(commit = true) {
@@ -600,6 +647,62 @@
     }
 
     const pendingUndo = new Map();
+    let lastPanelTop;
+
+    function positionPanelPopups() {
+        const panel = document.getElementById('hb-tpl-panel');
+        const root = panel?.closest('#hb-tpl-ui');
+        const dialog = document.querySelector('#hb-template-dialog[open]');
+        const dock = document.getElementById('hb-undo-dock');
+        if (!dialog && !dock) {
+            root?.style.removeProperty('--hb-popup-space');
+            return;
+        }
+        const width = document.documentElement.clientWidth;
+        const height = document.documentElement.clientHeight;
+        const edge = width <= 420 || height <= 540 ? 8 : 16;
+        const gap = 8;
+        const visible = panel && !panel.hidden;
+        const panelLeft = visible ? panel.getBoundingClientRect().left : Math.max(edge, width - edge - 400);
+        const sideWidth = panelLeft - gap - 8;
+        const dialogBeside = sideWidth >= 232;
+        const dockBeside = sideWidth >= 200;
+        const setSize = (popup, beside, preferredWidth, compactHeight) => {
+            popup.style.width = `${Math.min(preferredWidth, beside ? sideWidth : width - 16)}px`;
+            popup.style.maxHeight = `${beside ? height - 16 : compactHeight}px`;
+        };
+        if (dialog) setSize(dialog, dialogBeside, 360, Math.floor(height * .44));
+        if (dock) {
+            setSize(dock, dockBeside, 244, Math.min(88, Math.floor(height * .26)));
+            if (dockBeside) dock.style.maxHeight = `${Math.min(240, Math.floor(height * .4))}px`;
+        }
+        const stackHeight = dialog && dock ? dialog.offsetHeight + dock.offsetHeight + gap : 0;
+        const stackBeside = stackHeight > 0 && dialogBeside && dockBeside && stackHeight <= height - 16;
+        // 空间不足以同时展示时，仍继续撤回计时。
+        const hideDock = stackHeight > 0 && dialogBeside === dockBeside && !stackBeside;
+        if (dock) dock.style.visibility = hideDock ? 'hidden' : '';
+        const above = dialog && !dialogBeside ? dialog : dock && !dockBeside && !hideDock ? dock : null;
+        if (root) root.style.setProperty('--hb-popup-space', `${above ? above.offsetHeight + gap : 0}px`);
+
+        if (visible) lastPanelTop = panel.offsetTop;
+        const panelTop = lastPanelTop ?? edge + (above ? above.offsetHeight + gap : 0);
+        const place = (popup, beside, anchorTop = panelTop) => {
+            const x = beside ? panelLeft - gap - popup.offsetWidth : panelLeft;
+            const y = beside ? anchorTop : anchorTop - gap - popup.offsetHeight;
+            popup.style.left = `${Math.max(8, Math.min(x, width - 8 - popup.offsetWidth))}px`;
+            popup.style.top = `${Math.max(8, Math.min(y, height - 8 - popup.offsetHeight))}px`;
+        };
+        if (stackBeside) {
+            const top = Math.min(panelTop, height - 8 - stackHeight);
+            place(dock, true, top);
+            place(dialog, true, top + dock.offsetHeight + gap);
+        } else {
+            if (dialog) place(dialog, dialogBeside);
+            if (dock && !hideDock) place(dock, dockBeside);
+        }
+    }
+
+    window.addEventListener('resize', positionPanelPopups);
 
     function offerTemplateUndo(type, before, after, previousOrder, message) {
         const id = before.id;
@@ -623,6 +726,7 @@
         toast.append(status, undo);
         dock.prepend(toast);
         status.textContent = `${message} · 可在 15 秒内撤回`;
+        positionPanelPopups();
         const deadline = Date.now() + 15000;
         const dismiss = () => {
             const restoreFocus = document.activeElement === undo;
@@ -630,6 +734,7 @@
             pendingUndo.delete(key);
             toast.remove();
             if (!dock.childElementCount) dock.remove();
+            positionPanelPopups();
             if (restoreFocus) {
                 const panel = document.getElementById('hb-tpl-panel');
                 document.getElementById(panel && !panel.hidden ? 'tpl-select' : 'hb-tpl-toggle')?.focus();
@@ -694,7 +799,7 @@
         --hb-toggle-bottom: 96px;
         --hb-panel-bottom: calc(var(--hb-toggle-bottom) + 48px);
         --hb-padding: 16px;
-        --hb-undo-space: 0px;
+        --hb-popup-space: 0px;
         --hb-motion-duration: 160ms;
         --hb-motion-easing: cubic-bezier(.2, .65, .3, 1);
         color: var(--hb-text);
@@ -774,8 +879,8 @@
         flex-direction: column;
         box-sizing: border-box;
         width: min(400px, calc(100% - 2 * var(--hb-edge)));
-        max-height: calc(100vh - var(--hb-panel-bottom) - var(--hb-edge) - var(--hb-undo-space));
-        max-height: calc(100dvh - var(--hb-panel-bottom) - var(--hb-edge) - var(--hb-undo-space));
+        max-height: calc(100vh - var(--hb-panel-bottom) - var(--hb-edge) - var(--hb-popup-space));
+        max-height: calc(100dvh - var(--hb-panel-bottom) - var(--hb-edge) - var(--hb-popup-space));
         overflow: hidden;
         border: 1px solid var(--hb-line);
         border-radius: 16px;
@@ -832,6 +937,22 @@
       #hb-tpl-panel .hb-menu[hidden] { display: none; }
       #hb-tpl-panel .hb-menu button { justify-content: flex-start; border-color: transparent; }
       #hb-tpl-panel .hb-menu button[aria-checked="true"] { background: var(--hb-hover); }
+      #hb-tpl-panel .hb-template-choice { flex: 1; min-width: 0; }
+      #hb-tpl-panel #tpl-select { justify-content: space-between; width: 100%; }
+      #hb-tpl-panel .hb-template-menu {
+        inset-inline-start: 0;
+        min-width: 0;
+        max-height: min(180px, 34vh);
+        padding: 6px;
+        overflow: auto;
+        overscroll-behavior: contain;
+      }
+      #hb-tpl-panel .hb-template-menu button { min-width: 0; }
+      #hb-tpl-panel :is(#tpl-select, .hb-template-menu) span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
       #hb-tpl-panel :is(.hb-header, .hb-actions, #hb-tpl-title, #tpl-select, label[for="tpl-select"]) {
         transition: background-color var(--hb-motion-duration), border-color var(--hb-motion-duration),
           color var(--hb-motion-duration);
@@ -867,8 +988,14 @@
       #hb-tpl-panel .hb-check input { margin: 0; accent-color: var(--hb-accent); }
       #hb-tpl-panel .hb-row button { flex: none; }
       #hb-tpl-panel .hb-delete { color: var(--hb-danger); }
+      #hb-tpl-panel .hb-relation-field {
+        padding: 8px;
+        border: 1px solid var(--hb-line);
+        border-radius: 10px;
+      }
       #hb-tpl-panel .hb-relation-entry { flex-wrap: wrap; gap: 6px; }
-      #hb-tpl-panel .hb-relation-entry input { flex: 1 1 9em; }
+      #hb-tpl-panel .hb-relation-entry input { flex: 1 1 6em; }
+      #hb-tpl-panel .hb-relation-add:disabled { pointer-events: none; }
       #hb-tpl-panel .hb-relation-list {
         display: grid;
         gap: 4px;
@@ -893,7 +1020,7 @@
         min-height: 28px;
         padding: 0;
       }
-      #hb-tpl-panel .hb-community-icon {
+      #hb-tpl-panel .hb-relation-icon {
         position: relative;
         display: grid;
         place-items: center;
@@ -905,16 +1032,16 @@
         background: var(--hb-hover);
         color: var(--hb-muted);
       }
-      #hb-tpl-panel .hb-community-icon img {
+      #hb-tpl-panel .hb-relation-icon img {
         position: absolute;
         inset: 0;
         width: 100%;
         height: 100%;
         object-fit: cover;
       }
-      #hb-tpl-panel .hb-community-icon img[hidden] { display: none; }
-      #hb-tpl-panel .hb-relation-status { color: var(--hb-muted); font-size: 12px; }
-      #hb-tpl-panel .hb-relation-status:not(:empty) { display: block; margin-top: 4px; }
+      #hb-tpl-panel .hb-relation-icon img[hidden] { display: none; }
+      #hb-tpl-panel :is(.hb-relation-status, .hb-relation-limit) { color: var(--hb-muted); font-size: 12px; }
+      #hb-tpl-panel :is(.hb-relation-status, .hb-relation-limit):not(:empty) { display: block; margin-top: 4px; }
       #hb-tpl-panel .grp-reprint, #hb-tpl-panel .grp-original {
         display: none;
         padding-left: 10px;
@@ -928,6 +1055,9 @@
       }
       #hb-tpl-panel .hb-actions .hb-button { min-width: 0; }
       #hb-template-dialog {
+        position: fixed;
+        inset: auto;
+        margin: 0;
         box-sizing: border-box;
         width: min(360px, calc(100% - 24px));
         max-height: calc(100% - 24px);
@@ -945,8 +1075,6 @@
       #hb-template-dialog .hb-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
       #hb-undo-dock {
         position: fixed;
-        top: 8px;
-        left: 8px;
         z-index: 100000;
         display: grid;
         align-content: start;
@@ -966,10 +1094,6 @@
         background: var(--hb-surface);
       }
       #hb-undo-dock span { flex: 1; overflow-wrap: anywhere; }
-      @media (max-width: 680px) {
-        body:has(#hb-undo-dock) #hb-tpl-ui { --hb-undo-space: 92px; }
-        #hb-undo-dock { max-height: 88px; }
-      }
       @media (max-width: 420px), (max-height: 540px) {
         #hb-tpl-ui { --hb-edge: 8px; --hb-padding: 10px; }
       }
@@ -988,19 +1112,21 @@
         // 根据 fields 生成表单 HTML
         const fieldHTML = (f) => {
             const groupClass = f.group ? ` grp-${f.group}` : '';
+            const relationClass = f.pick ? ' hb-relation-field' : '';
             const wrap = (inner) => {
-                return `<div class="hb-field${groupClass}"><label class="hb-label" for="fld-${f.key}">${f.label}</label>${inner}</div>`;
+                return `<div class="hb-field${groupClass}${relationClass}"><label class="hb-label" for="fld-${f.key}">${f.label}</label>${inner}</div>`;
             };
             if (f.type === 'text') {
-                const input = `<input id="fld-${f.key}" ${f.attr || ''} placeholder="${f.ph || ''}">`;
+                const input = `<input id="fld-${f.key}" ${f.attr || ''} ${f.pick ? `aria-describedby="hb-limit-${f.key}"` : ''} placeholder="${f.ph || ''}">`;
                 if (f.pick) return wrap(`
                     <div class="hb-row hb-relation-entry">
                         ${input}
-                        <button type="button" class="hb-relation-add">添加</button>
+                        <span><button type="button" class="hb-button hb-relation-add" disabled>${panelIcon('plus')}<span>添加</span></button></span>
                         <button type="button" class="hb-pick">从列表选</button>
                     </div>
-                    <ol class="hb-relation-list" role="list" aria-label="${f.label}已选条目"></ol>
-                    <span class="hb-relation-status" role="status"></span>`);
+                    <span class="hb-relation-limit" id="hb-limit-${f.key}"></span>
+                    <span class="hb-relation-status" role="status"></span>
+                    <ol class="hb-relation-list" role="list" aria-label="${f.label}已选条目"></ol>`);
                 return wrap(input);
             }
             if (f.type === 'textarea') return wrap(`<textarea id="fld-${f.key}" placeholder="${f.ph || ''}"></textarea>`);
@@ -1034,14 +1160,20 @@
             </div>
             <button type="button" class="hb-button" id="hb-tpl-close" aria-label="关闭模板面板">${panelIcon('close')}</button>
           </div>
-          <label class="hb-label" for="tpl-select">选择已存模板</label>
+          <label class="hb-label" for="tpl-select" id="tpl-select-label">选择已存模板</label>
           <div class="hb-row">
-            <select id="tpl-select"><option value="">— 新建 —</option></select>
+            <div class="hb-menu-control hb-template-choice">
+              <button type="button" class="hb-button" id="tpl-select" aria-haspopup="menu" aria-expanded="false"
+                aria-controls="tpl-select-menu" aria-labelledby="tpl-select-label tpl-select-current">
+                <span id="tpl-select-current">新建</span>${panelIcon('chevron')}
+              </button>
+              <div class="hb-menu hb-template-menu" id="tpl-select-menu" role="menu" aria-label="选择模板" hidden></div>
+            </div>
             <div class="hb-menu-control">
               <button type="button" class="hb-button" id="tpl-manage" aria-haspopup="menu"
                 aria-expanded="false" aria-controls="tpl-manage-menu" disabled>管理${panelIcon('chevron')}</button>
               <div class="hb-menu" id="tpl-manage-menu" role="menu" aria-label="管理模板" hidden>
-                <button type="button" class="hb-button" id="tpl-rename" role="menuitem" tabindex="-1">重命名</button>
+                <button type="button" class="hb-button" id="tpl-rename" role="menuitem" tabindex="-1">${panelIcon('rename')}<span>重命名</span></button>
                 <button type="button" class="hb-button hb-delete" id="tpl-del" role="menuitem" tabindex="-1">${panelIcon('delete')}<span>删除</span></button>
               </div>
             </div>
@@ -1080,10 +1212,12 @@
         const manage = $('tpl-manage');
         const manageMenu = $('tpl-manage-menu');
         const select = $('tpl-select');
+        const selectMenu = $('tpl-select-menu');
         const dialog = $('hb-template-dialog');
         const panelSignal = (panelEvents = new AbortController()).signal;
         const closeThemeMenu = bindMenu(theme, themeMenu, panelSignal);
         const closeManageMenu = bindMenu(manage, manageMenu, panelSignal);
+        const closeSelectMenu = bindMenu(select, selectMenu, panelSignal);
         const refreshTheme = (mode) => {
             applyPanelTheme(root, mode);
             theme.setAttribute('aria-label', `主题：${themeLabels[mode]}`);
@@ -1103,6 +1237,9 @@
             } catch (error) { alert(error.message); }
         });
         document.body.appendChild(root);
+        const panelObserver = new ResizeObserver(positionPanelPopups);
+        panelObserver.observe(p);
+        panelSignal.addEventListener('abort', () => panelObserver.disconnect(), { once: true });
 
         // 内容声明联动显示转载/原创分组
         const declSel = $('fld-contentDecl');
@@ -1148,21 +1285,40 @@
             refreshGroups();
         };
 
-        const refreshSelect = (selectedId = select.value) => {
-            const templates = loadTpls(pageType);
-            select.replaceChildren(new Option('— 新建 —', ''), ...templates.map(({ name, id }) => new Option(name, id)));
-            select.value = templates.some(({ id }) => id === selectedId) ? selectedId : '';
-            manage.disabled = !select.value;
+        let selectedTemplate;
+        const renderTemplateChoices = (templates, selectedId) => {
+            selectedTemplate = templates.find(({ id }) => id === selectedId);
+            $('tpl-select-current').textContent = selectedTemplate?.name || '新建';
+            manage.disabled = !selectedTemplate;
+            const options = [{ id: '', name: '新建' }, ...templates];
+            selectMenu.replaceChildren(...options.map(({ id, name }) => {
+                const item = document.createElement('button');
+                item.type = 'button';
+                item.className = 'hb-button';
+                item.tabIndex = -1;
+                item.dataset.templateId = id;
+                item.setAttribute('role', 'menuitemradio');
+                item.setAttribute('aria-checked', String(id === (selectedTemplate?.id || '')));
+                if (!id) item.innerHTML = panelIcon('plus');
+                const label = document.createElement('span');
+                label.textContent = name;
+                item.append(label);
+                return item;
+            }));
         };
+        const refreshSelect = (selectedId = selectedTemplate?.id) => renderTemplateChoices(loadTpls(pageType), selectedId);
         try { refreshSelect(); }
-        catch (error) { alert(error.message); }
+        catch (error) {
+            renderTemplateChoices([]);
+            alert(error.message);
+        }
 
-        select.addEventListener('change', () => {
+        selectMenu.addEventListener('click', (event) => {
+            const selectedId = event.target.closest('[data-template-id]')?.dataset.templateId;
+            if (selectedId === undefined) return;
             try {
-                const template = loadTpls(pageType).find(({ id }) => id === select.value);
-                manage.disabled = !template;
-                if (template) writeForm(template.fields);
-                else refreshSelect('');
+                refreshSelect(selectedId);
+                if (selectedTemplate) writeForm(selectedTemplate.fields);
             } catch (error) { alert(error.message); }
         });
 
@@ -1170,7 +1326,7 @@
             const { type, id, restored, replacedFields } = event.detail;
             if (type !== pageType) return;
             const pendingEntry = [...p.querySelectorAll('.hb-relation-entry input')].some((input) => input.value.trim());
-            const showRestoredFields = id === select.value && replacedFields && !pendingEntry &&
+            const showRestoredFields = id === selectedTemplate?.id && replacedFields && !pendingEntry &&
                 JSON.stringify(readForm(false)) === JSON.stringify(replacedFields);
             refreshSelect();
             if (showRestoredFields) writeForm(restored.fields);
@@ -1185,7 +1341,7 @@
         // 导出当前表单配置为 JSON 文件
         $('tpl-export').addEventListener('click', () => {
             const fields = readForm();
-            const name = select.selectedOptions[0]?.value ? select.selectedOptions[0].textContent : (fields.title || '未命名').slice(0, 20);
+            const name = selectedTemplate?.name || (fields.title || '未命名').slice(0, 20);
             const data = { ...fields, __name: name };
             const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
             const a = document.createElement('a');
@@ -1202,6 +1358,7 @@
         const closeTemplateDialog = (result) => {
             if (!dialog.open) return;
             dialog.close();
+            positionPanelPopups();
             finishDialog?.(result);
             finishDialog = null;
         };
@@ -1243,6 +1400,7 @@
             nameInput.value = name || '';
             nameInput.setCustomValidity('');
             dialog.showModal();
+            positionPanelPopups();
             if (showName) {
                 nameInput.focus();
                 nameInput.select();
@@ -1259,7 +1417,7 @@
 
         const runTemplateAction = async (action) => {
             try {
-                const id = select.value;
+                const id = selectedTemplate?.id;
                 const before = id && loadTpls(pageType).find((template) => template.id === id);
                 if (action !== 'create' && !before) {
                     refreshSelect('');
@@ -1310,7 +1468,7 @@
                 offerTemplateUndo(pageType, before, after, previousOrder, `${label}「${before.name}」`);
             } catch (error) { alert(error.message); }
         };
-        $('tpl-save').addEventListener('click', () => runTemplateAction(select.value ? 'overwrite' : 'create'));
+        $('tpl-save').addEventListener('click', () => runTemplateAction(selectedTemplate ? 'overwrite' : 'create'));
         manageMenu.addEventListener('click', (event) => {
             const id = event.target.closest('button')?.id;
             if (id === 'tpl-rename') runTemplateAction('rename');
@@ -1336,11 +1494,13 @@
             if (!open) {
                 closeThemeMenu();
                 closeManageMenu();
+                closeSelectMenu();
             }
             p.hidden = !open;
             p.inert = !open;
             toggle.setAttribute('aria-expanded', String(open));
             (open ? $('hb-tpl-close') : toggle).focus();
+            positionPanelPopups();
         };
         toggle.addEventListener('click', () => setPanelOpen(p.hidden));
         $('hb-tpl-close').addEventListener('click', () => setPanelOpen(false));
@@ -1364,6 +1524,7 @@
         stopPick();
         panelEvents?.abort();
         document.getElementById('hb-tpl-ui')?.remove();
+        positionPanelPopups();
         builtFor = null;
     }
 
