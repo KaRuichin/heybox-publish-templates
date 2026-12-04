@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         小黑盒发布模板助手
 // @namespace    https://github.com/KaRuichin/heybox-publish-templates
-// @version      2.4.1
+// @version      2.5.0
 // @description  为小黑盒创作发布页注入模板面板，一键填充。支持图文（已完成）/文章（预留）/视频（预留）
 // @author       you
 // @match        https://www.xiaoheihe.cn/*
@@ -580,57 +580,163 @@
         if (root?.dataset.themePreference === 'auto') applyPanelTheme(root, 'auto');
     });
 
-    function bindMenu(trigger, menu, signal) {
-        const getItems = () => [...menu.querySelectorAll('button:not(:disabled)')];
-        const close = (restoreFocus = false) => {
-            if (menu.hidden) return;
-            menu.hidden = true;
-            trigger.setAttribute('aria-expanded', 'false');
-            if (restoreFocus) trigger.focus();
-        };
-        const open = (item) => {
-            menu.hidden = false;
-            trigger.setAttribute('aria-expanded', 'true');
-            (item || menu.querySelector('[aria-checked="true"]') || getItems()[0])?.focus();
-        };
-        trigger.addEventListener('click', () => {
-            if (menu.hidden) open();
-            else close(true);
-        });
-        trigger.addEventListener('keydown', (event) => {
-            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-            event.preventDefault();
-            const items = getItems();
-            open(event.key === 'ArrowUp' ? items.at(-1) : items[0]);
-        });
-        menu.addEventListener('keydown', (event) => {
-            const items = getItems();
-            const index = items.indexOf(document.activeElement);
-            switch (event.key) {
-                case 'ArrowDown': items[(index + 1) % items.length].focus(); break;
-                case 'ArrowUp': items[(index - 1 + items.length) % items.length].focus(); break;
-                case 'Home': items[0].focus(); break;
-                case 'End': items.at(-1).focus(); break;
-                case 'Escape': close(true); break;
-                case 'Tab':
-                    // 让浏览器从触发按钮继续移动焦点。
-                    close(true);
-                    return;
-                default: return;
-            }
-            event.preventDefault();
-            event.stopPropagation();
-        });
-        menu.addEventListener('click', (event) => {
-            if (event.target.closest('button')) close(true);
-        });
-        document.addEventListener('pointerdown', (event) => {
-            if (!trigger.contains(event.target) && !menu.contains(event.target)) close();
-        }, { signal });
-        return close;
+    function renderMenuControl(id, label, className = '') {
+        return `<div class="hb-menu-control ${className}">
+          <button type="button" class="hb-button hb-menu-trigger" id="${id}" aria-haspopup="menu"
+            aria-expanded="false" aria-controls="${id}-menu" aria-label="${label}" data-menu-label="${label}">
+            <span class="hb-menu-leading" hidden></span><span class="hb-menu-current"></span>${panelIcon('chevron')}
+          </button>
+          <div class="hb-menu" id="${id}-menu" role="menu" aria-label="${label}" popover="manual" hidden inert></div>
+        </div>`;
     }
 
-    function createRelationField(field, element) {
+    function setMenuLabel(trigger, label, icon) {
+        const leading = trigger.querySelector('.hb-menu-leading');
+        leading.innerHTML = icon ? panelIcon(icon) : '';
+        leading.hidden = !icon;
+        trigger.querySelector('.hb-menu-current').textContent = label;
+        const name = trigger.dataset.menuLabel;
+        trigger.setAttribute('aria-label', name === label ? label : `${name}：${label}`);
+    }
+
+    function renderMenuOptions(menu, options, selected) {
+        menu.replaceChildren(...options.map(({ value, label, icon, id, danger }) => {
+            const item = document.createElement('button');
+            item.type = 'button';
+            item.className = danger ? 'hb-button hb-delete' : 'hb-button';
+            if (id) item.id = id;
+            item.tabIndex = -1;
+            item.dataset.menuValue = value;
+            item.setAttribute('role', selected === undefined ? 'menuitem' : 'menuitemradio');
+            if (selected !== undefined) item.setAttribute('aria-checked', String(value === selected));
+            if (icon) item.innerHTML = panelIcon(icon);
+            const text = document.createElement('span');
+            text.textContent = label;
+            item.append(text);
+            return item;
+        }));
+    }
+
+    function updateMenuChoice(menu, value) {
+        menu.querySelectorAll('[role="menuitemradio"]').forEach((item) => {
+            item.setAttribute('aria-checked', String(item.dataset.menuValue === value));
+        });
+    }
+
+    function createPanelMenus(signal) {
+        let opened;
+        const close = (restoreFocus = false) => {
+            if (!opened) return;
+            const { trigger, menu } = opened;
+            opened = null;
+            menu.inert = true;
+            menu.hidden = true;
+            menu.hidePopover?.();
+            trigger.setAttribute('aria-expanded', 'false');
+            if (restoreFocus) trigger.focus({ preventScroll: true });
+        };
+        const position = () => {
+            if (!opened) return;
+            const { trigger, menu } = opened;
+            const { clientWidth: width, clientHeight: height } = document.documentElement;
+            const anchor = trigger.getBoundingClientRect();
+            const scrollRegion = trigger.closest('.hb-fields')?.getBoundingClientRect();
+            if (!anchor.height || (scrollRegion && (anchor.bottom <= scrollRegion.top || anchor.top >= scrollRegion.bottom))) {
+                close();
+                return;
+            }
+            const edge = 8;
+            const gap = 6;
+            const below = height - edge - anchor.bottom - gap;
+            const above = anchor.top - edge - gap;
+            menu.style.minWidth = `${Math.min(width - 2 * edge, Math.max(anchor.width, 144))}px`;
+            menu.style.maxWidth = `${width - 2 * edge}px`;
+            const desiredHeight = Math.min(240, menu.scrollHeight + 2);
+            const opensDown = below >= desiredHeight || below >= above;
+            menu.style.maxHeight = `${Math.max(0, Math.min(240, opensDown ? below : above))}px`;
+            menu.dataset.side = opensDown ? 'below' : 'above';
+            menu.style.left = `${Math.max(edge, Math.min(anchor.left, width - edge - menu.offsetWidth))}px`;
+            menu.style.top = `${opensDown ? anchor.bottom + gap : anchor.top - gap - menu.offsetHeight}px`;
+        };
+        document.addEventListener('pointerdown', (event) => {
+            if (!opened) return;
+            const { trigger, menu } = opened;
+            if (!trigger.contains(event.target) && !menu.contains(event.target)) close();
+        }, { signal });
+        document.addEventListener('scroll', (event) => {
+            if (!opened?.menu.contains(event.target)) position();
+        }, { capture: true, signal });
+        window.addEventListener('resize', position, { signal });
+        signal.addEventListener('abort', () => close(), { once: true });
+
+        function bind(trigger, menu, choose) {
+            const getItems = () => [...menu.querySelectorAll('button:not(:disabled)')];
+            const focusItem = (item) => {
+                if (!item) return;
+                item.focus({ preventScroll: true });
+                const option = item.getBoundingClientRect();
+                const view = menu.getBoundingClientRect();
+                if (option.top < view.top) menu.scrollTop -= view.top - option.top;
+                if (option.bottom > view.bottom) menu.scrollTop += option.bottom - view.bottom;
+            };
+            const open = (item) => {
+                const target = item || menu.querySelector('[aria-checked="true"]') || getItems()[0];
+                if (!target) return;
+                if (opened?.menu !== menu) {
+                    close();
+                    opened = { trigger, menu };
+                    menu.inert = false;
+                    menu.hidden = false;
+                    menu.showPopover?.();
+                    trigger.setAttribute('aria-expanded', 'true');
+                }
+                position();
+                if (opened?.menu !== menu) return;
+                focusItem(target);
+            };
+            trigger.addEventListener('click', () => {
+                if (opened?.menu === menu) close(true);
+                else open();
+            });
+            trigger.addEventListener('keydown', (event) => {
+                if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+                event.preventDefault();
+                const items = getItems();
+                open(event.key === 'ArrowUp' ? items.at(-1) : items[0]);
+            });
+            menu.addEventListener('keydown', (event) => {
+                const items = getItems();
+                const index = items.indexOf(document.activeElement);
+                switch (event.key) {
+                    case 'ArrowDown': focusItem(items[(index + 1) % items.length]); break;
+                    case 'ArrowUp': focusItem(items[(index - 1 + items.length) % items.length]); break;
+                    case 'Home': focusItem(items[0]); break;
+                    case 'End': focusItem(items.at(-1)); break;
+                    case 'Escape': close(true); break;
+                    case 'Tab':
+                        // 让浏览器从触发按钮继续移动焦点。
+                        close(true);
+                        return;
+                    default: return;
+                }
+                event.preventDefault();
+                event.stopPropagation();
+            });
+            menu.addEventListener('click', (event) => {
+                const item = event.target.closest('button[data-menu-value]');
+                if (!item || opened?.menu !== menu) return;
+                close(true);
+                choose(item.dataset.menuValue);
+            });
+        }
+        return { bind, close, position };
+    }
+
+    const cleanRelationNames = (names) => Array.isArray(names)
+        ? names.filter((name) => typeof name === 'string').map((name) => name.trim()).filter(Boolean)
+        : [];
+
+    function createRelationField(field, element, onChange) {
         const input = element.querySelector('input');
         const list = element.querySelector('ol');
         const status = element.querySelector('.hb-relation-status');
@@ -692,6 +798,7 @@
                         if (offset) items.splice(target, 0, name);
                         status.textContent = offset ? `${name}已移至第 ${target + 1} 项` : `已移除${name}`;
                         render();
+                        onChange();
                         const nextRow = list.children[Math.min(target, items.length - 1)];
                         const controls = nextRow?.querySelectorAll('button');
                         const next = controls?.[offset === -1 ? 0 : offset === 1 ? 1 : 2];
@@ -715,7 +822,7 @@
         };
 
         const add = (names, picked = false) => {
-            const incoming = names.map((name) => name.trim()).filter(Boolean);
+            const incoming = cleanRelationNames(names);
             const before = items.length;
             const unique = [...new Set([...items, ...incoming])];
             items = unique.slice(0, field.max);
@@ -734,6 +841,7 @@
             if (!names.length || items.length >= field.max) return;
             input.value = '';
             add(names);
+            onChange();
         };
         addButton.addEventListener('click', () => {
             commitInput();
@@ -750,6 +858,7 @@
         pick.addEventListener('click', () => startPick(field.pick, (name, item) => {
             if (field.pick === 'community') rememberCommunityIcon(name, item);
             add([name], true);
+            onChange();
         }, pick));
         return {
             read(commit = true) {
@@ -759,7 +868,7 @@
             write(names) {
                 input.value = '';
                 items = [];
-                add(Array.isArray(names) ? names.filter((name) => typeof name === 'string') : []);
+                add(names);
             },
         };
     }
@@ -1075,40 +1184,73 @@
         font: 700 17px/1.3 system-ui, sans-serif;
       }
       #hb-tpl-ui #hb-tpl-close { flex: none; width: 32px; min-height: 32px; padding: 0; }
-      #hb-tpl-panel .hb-menu-control { position: relative; flex: none; }
+      #hb-tpl-panel .hb-menu-control { flex: none; min-width: 0; }
+      #hb-tpl-panel .hb-menu-trigger { justify-content: space-between; }
+      #hb-tpl-panel .hb-menu-leading { display: inline-flex; }
+      #hb-tpl-panel .hb-menu-leading[hidden] { display: none; }
       #hb-tpl-panel .hb-menu {
-        position: absolute;
-        z-index: 1;
-        inset-inline-end: 0;
-        top: calc(100% + 5px);
+        position: fixed;
+        z-index: 100001;
+        inset: auto;
+        margin: 0;
         display: grid;
         gap: 2px;
-        min-width: max-content;
-        padding: 4px;
-        border: 1px solid var(--hb-line);
-        border-radius: 10px;
-        background: var(--hb-surface);
-        box-shadow: var(--hb-shadow);
-      }
-      #hb-tpl-panel .hb-menu[hidden] { display: none; }
-      #hb-tpl-panel .hb-menu button { justify-content: flex-start; border-color: transparent; }
-      #hb-tpl-panel .hb-menu button[aria-checked="true"] { background: var(--hb-hover); }
-      #hb-tpl-panel .hb-template-choice { flex: 1; min-width: 0; }
-      #hb-tpl-panel #tpl-select { justify-content: space-between; width: 100%; }
-      #hb-tpl-panel .hb-template-menu {
-        inset-inline-start: 0;
-        min-width: 0;
-        max-height: min(180px, 34vh);
+        box-sizing: border-box;
+        width: max-content;
         padding: 6px;
         overflow: auto;
         overscroll-behavior: contain;
+        border: 1px solid var(--hb-line);
+        border-radius: 10px;
+        background: var(--hb-surface);
+        color: var(--hb-text);
+        box-shadow: var(--hb-shadow);
+        --hb-menu-offset: -4px;
+        transition: opacity var(--hb-motion-duration), translate var(--hb-motion-duration) var(--hb-motion-easing),
+          display var(--hb-motion-duration), overlay var(--hb-motion-duration);
+        transition-behavior: allow-discrete;
       }
-      #hb-tpl-panel .hb-template-menu button { min-width: 0; }
-      #hb-tpl-panel :is(#tpl-select, .hb-template-menu) span {
+      #hb-tpl-panel .hb-menu[data-side="above"] { --hb-menu-offset: 4px; }
+      #hb-tpl-panel .hb-menu[hidden] {
+        display: none;
+        opacity: 0;
+        translate: 0 var(--hb-menu-offset);
+        pointer-events: none;
+      }
+      @starting-style {
+        #hb-tpl-panel .hb-menu:not([hidden]) { opacity: 0; translate: 0 var(--hb-menu-offset); }
+      }
+      #hb-tpl-panel .hb-menu button {
+        justify-content: flex-start;
+        min-width: 0;
+        text-align: start;
+        border-color: transparent;
+      }
+      #hb-tpl-panel .hb-menu button[aria-checked="true"] { background: var(--hb-hover); }
+      #hb-tpl-panel .hb-menu button[aria-checked="true"]::after {
+        content: '';
+        flex: none;
+        width: 5px;
+        height: 9px;
+        margin-inline: auto 2px;
+        border: solid var(--hb-accent);
+        border-width: 0 2px 2px 0;
+        rotate: 45deg;
+      }
+      #hb-tpl-panel .hb-template-choice { flex: 1; min-width: 0; }
+      #hb-tpl-panel :is(.hb-template-choice, .hb-field-choice) .hb-menu-trigger {
+        width: 100%;
+        border-color: var(--hb-control-line);
+      }
+      #hb-tpl-panel :is(.hb-menu-current, .hb-menu button span) {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
+      #hb-tpl-panel .hb-menu-current { flex: 1; min-width: 0; text-align: start; }
+      #hb-tpl-panel .hb-template-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+      #hb-tpl-save-status { margin-bottom: 4px; color: var(--hb-muted); font-size: 12px; }
+      #hb-tpl-save-status[data-state="saved"] { color: var(--hb-accent); }
       #hb-tpl-panel :is(.hb-header, .hb-actions, #hb-tpl-title, #tpl-select, label[for="tpl-select"]) {
         transition: background-color var(--hb-motion-duration), border-color var(--hb-motion-duration),
           color var(--hb-motion-duration);
@@ -1127,7 +1269,7 @@
         color: var(--hb-muted);
         font-weight: 600;
       }
-      #hb-tpl-ui :is(select, textarea, input:not([type="checkbox"])) {
+      #hb-tpl-ui :is(textarea, input:not([type="checkbox"])) {
         width: 100%;
         min-width: 0;
         min-height: 34px;
@@ -1135,6 +1277,8 @@
         border: 1px solid var(--hb-control-line);
         border-radius: 8px;
         background: var(--hb-surface);
+        transition: background-color var(--hb-motion-duration), border-color var(--hb-motion-duration),
+          color var(--hb-motion-duration);
       }
       #hb-tpl-ui :is(input, textarea)::placeholder { color: var(--hb-muted); opacity: 1; }
       #hb-tpl-panel textarea { display: block; min-height: 88px; resize: vertical; }
@@ -1198,10 +1342,20 @@
       #hb-tpl-panel .hb-relation-icon img[hidden] { display: none; }
       #hb-tpl-panel :is(.hb-relation-status, .hb-relation-limit) { color: var(--hb-muted); font-size: 12px; }
       #hb-tpl-panel :is(.hb-relation-status, .hb-relation-limit):not(:empty) { display: block; margin-top: 4px; }
-      #hb-tpl-panel .grp-reprint, #hb-tpl-panel .grp-original {
-        display: none;
+      #hb-tpl-panel :is(.grp-reprint, .grp-original) {
         padding-left: 10px;
         border-left: 2px solid var(--hb-line);
+        transition: opacity var(--hb-motion-duration), translate var(--hb-motion-duration) var(--hb-motion-easing),
+          display var(--hb-motion-duration);
+        transition-behavior: allow-discrete;
+      }
+      #hb-tpl-panel :is(.grp-reprint, .grp-original)[hidden] {
+        display: none;
+        opacity: 0;
+        translate: 0 -4px;
+      }
+      @starting-style {
+        #hb-tpl-panel :is(.grp-reprint, .grp-original):not([hidden]) { opacity: 0; translate: 0 -4px; }
       }
       #hb-tpl-panel .hb-actions {
         display: grid;
@@ -1278,7 +1432,8 @@
         const groupClass = f.group ? ` grp-${f.group}` : '';
         const relationClass = f.pick ? ' hb-relation-field' : '';
         const wrap = (inner) => {
-            return `<div class="hb-field${groupClass}${relationClass}"><label class="hb-label" for="fld-${f.key}">${f.label}</label>${inner}</div>`;
+            return `<div class="hb-field${groupClass}${relationClass}" ${f.group ? 'hidden inert' : ''}>
+                <label class="hb-label" for="fld-${f.key}">${f.label}</label>${inner}</div>`;
         };
         if (f.type === 'text') {
             const input = `<input id="fld-${f.key}" ${f.attr || ''} ${f.pick ? `aria-describedby="hb-limit-${f.key}"` : ''} placeholder="${f.ph || ''}">`;
@@ -1295,31 +1450,62 @@
         }
         if (f.type === 'textarea') return wrap(`<textarea id="fld-${f.key}" placeholder="${f.ph || ''}"></textarea>`);
         if (f.type === 'select') {
-            const opts = f.opts.map((o, i) => `<option value="${o}">${(f.optLabels || f.opts)[i]}</option>`).join('');
-            return wrap(`<select id="fld-${f.key}">${opts}</select>`);
+            return wrap(renderMenuControl(`fld-${f.key}`, f.label, 'hb-field-choice'));
         }
         if (f.type === 'checkbox') {
             const boxes = f.opts.map((o) => `<label class="hb-check"><input type="checkbox" value="${o}">${o}</label>`).join('');
-            return `<fieldset class="hb-field${groupClass}" id="fld-${f.key}"><legend>${f.label}</legend><div class="hb-checks">${boxes}</div></fieldset>`;
+            return `<fieldset class="hb-field${groupClass}" id="fld-${f.key}" ${f.group ? 'hidden inert' : ''}>
+                <legend>${f.label}</legend><div class="hb-checks">${boxes}</div></fieldset>`;
         }
         return '';
     }
 
-    function bindTemplateForm(fields, p, $) {
-        // 内容声明联动显示转载/原创分组
-        const declSel = $('fld-contentDecl');
+    function normalizeFieldValue(field, value) {
+        if (field.type === 'select') return field.opts.includes(value) ? value : '';
+        if (field.type === 'checkbox') return field.opts.filter((item) => Array.isArray(value) && value.includes(item));
+        if (field.pick) return [...new Set(cleanRelationNames(value))].slice(0, field.max);
+        const text = String(value || '');
+        return field.type === 'textarea' ? text.replace(/\r\n?/g, '\n') : text.replace(/[\r\n]/g, '');
+    }
+
+    function bindTemplateForm(fields, p, $, menus, onChange) {
+        const selections = new Map();
         const refreshGroups = () => {
-            if (!declSel) return;
-            const v = declSel.value;
-            p.querySelectorAll('.grp-reprint').forEach((e) => (e.style.display = v === '转载' ? 'block' : 'none'));
-            p.querySelectorAll('.grp-original').forEach((e) => (e.style.display = v === '原创' ? 'block' : 'none'));
+            if (!selections.has('contentDecl')) return;
+            const group = { '转载': 'grp-reprint', '原创': 'grp-original' }[selections.get('contentDecl').read()];
+            p.querySelectorAll('.grp-reprint, .grp-original').forEach((element) => {
+                const hidden = !group || !element.classList.contains(group);
+                element.hidden = hidden;
+                element.inert = hidden;
+            });
         };
-        if (declSel) declSel.addEventListener('change', refreshGroups);
+        fields.filter((field) => field.type === 'select').forEach((field) => {
+            const trigger = $(`fld-${field.key}`);
+            const menu = $(`fld-${field.key}-menu`);
+            const options = field.opts.map((value, index) => ({ value, label: (field.optLabels || field.opts)[index] }));
+            let value = field.opts[0];
+            const write = (next) => {
+                value = normalizeFieldValue(field, next);
+                setMenuLabel(trigger, options.find((option) => option.value === value)?.label || '未选择');
+                updateMenuChoice(menu, value);
+            };
+            renderMenuOptions(menu, options, value);
+            write(value);
+            menus.bind(trigger, menu, (next) => {
+                write(next);
+                refreshGroups();
+                onChange();
+            });
+            selections.set(field.key, { read: () => value, write });
+        });
         refreshGroups();
 
         const relations = new Map(fields.filter((field) => field.pick).map((field) => [
-            field.key, createRelationField(field, $(`fld-${field.key}`).closest('.hb-field')),
+            field.key, createRelationField(field, $(`fld-${field.key}`).closest('.hb-field'), onChange),
         ]));
+        const fieldRegion = p.querySelector('.hb-fields');
+        fieldRegion.addEventListener('input', onChange);
+        fieldRegion.addEventListener('change', onChange);
 
         // 读表单 → 模板对象
         const readForm = (commitRelations = true) => {
@@ -1329,6 +1515,8 @@
                     t[f.key] = [...p.querySelectorAll(`#fld-${f.key} input:checked`)].map((c) => c.value);
                 } else if (f.pick) {
                     t[f.key] = relations.get(f.key).read(commitRelations);
+                } else if (f.type === 'select') {
+                    t[f.key] = selections.get(f.key).read();
                 } else {
                     t[f.key] = $(`fld-${f.key}`).value;
                 }
@@ -1340,16 +1528,33 @@
         const writeForm = (t) => {
             fields.forEach((f) => {
                 if (f.type === 'checkbox') {
-                    p.querySelectorAll(`#fld-${f.key} input`).forEach((c) => (c.checked = (t[f.key] || []).includes(c.value)));
+                    const checked = normalizeFieldValue(f, t[f.key]);
+                    p.querySelectorAll(`#fld-${f.key} input`).forEach((c) => (c.checked = checked.includes(c.value)));
                 } else if (f.pick) {
                     relations.get(f.key).write(t[f.key]);
+                } else if (f.type === 'select') {
+                    selections.get(f.key).write(t[f.key]);
                 } else if ($(`fld-${f.key}`)) {
                     $(`fld-${f.key}`).value = t[f.key] || '';
                 }
             });
             refreshGroups();
+            onChange();
         };
-        return { readForm, writeForm };
+        const hasPendingRelationInput = () =>
+            [...fieldRegion.querySelectorAll('.hb-relation-entry input')].some((input) => input.value.trim());
+        const formMatches = (storedFields) => {
+            if (hasPendingRelationInput()) return false;
+            const current = readForm(false);
+            return fields.every((field) => {
+                const value = current[field.key];
+                const stored = normalizeFieldValue(field, storedFields[field.key]);
+                return Array.isArray(value)
+                    ? value.length === stored.length && value.every((item, index) => item === stored[index])
+                    : value === stored;
+            });
+        };
+        return { readForm, writeForm, formMatches };
     }
 
     function bindTemplateDialog(dialog, panelSignal) {
@@ -1425,34 +1630,16 @@
         <header class="hb-header">
           <div class="hb-heading">
             <h3 id="hb-tpl-title">${adapter.label}发布模板</h3>
-            <div class="hb-menu-control">
-              <button type="button" class="hb-button" id="hb-tpl-theme" aria-haspopup="menu"
-                aria-expanded="false" aria-controls="hb-tpl-theme-menu"></button>
-              <div class="hb-menu" id="hb-tpl-theme-menu" role="menu" aria-label="主题" hidden>
-                ${Object.entries(themeLabels).map(([mode, label]) => `
-                  <button type="button" class="hb-button" role="menuitemradio" tabindex="-1"
-                    data-theme-mode="${mode}" aria-checked="false">${panelIcon(mode)}<span>${label}</span></button>`).join('')}
-              </div>
-            </div>
+            ${renderMenuControl('hb-tpl-theme', '主题')}
             <button type="button" class="hb-button" id="hb-tpl-close" aria-label="关闭模板面板">${panelIcon('close')}</button>
           </div>
-          <label class="hb-label" for="tpl-select" id="tpl-select-label">选择已存模板</label>
+          <div class="hb-template-heading">
+            <label class="hb-label" for="tpl-select">选择已存模板</label>
+            <span id="hb-tpl-save-status" role="status">未保存</span>
+          </div>
           <div class="hb-row">
-            <div class="hb-menu-control hb-template-choice">
-              <button type="button" class="hb-button" id="tpl-select" aria-haspopup="menu" aria-expanded="false"
-                aria-controls="tpl-select-menu" aria-labelledby="tpl-select-label tpl-select-current">
-                <span id="tpl-select-current">新建</span>${panelIcon('chevron')}
-              </button>
-              <div class="hb-menu hb-template-menu" id="tpl-select-menu" role="menu" aria-label="选择模板" hidden></div>
-            </div>
-            <div class="hb-menu-control">
-              <button type="button" class="hb-button" id="tpl-manage" aria-haspopup="menu"
-                aria-expanded="false" aria-controls="tpl-manage-menu" disabled>管理${panelIcon('chevron')}</button>
-              <div class="hb-menu" id="tpl-manage-menu" role="menu" aria-label="管理模板" hidden>
-                <button type="button" class="hb-button" id="tpl-rename" role="menuitem" tabindex="-1">${panelIcon('rename')}<span>重命名</span></button>
-                <button type="button" class="hb-button hb-delete" id="tpl-del" role="menuitem" tabindex="-1">${panelIcon('delete')}<span>删除</span></button>
-              </div>
-            </div>
+            ${renderMenuControl('tpl-select', '选择已存模板', 'hb-template-choice')}
+            ${renderMenuControl('tpl-manage', '管理')}
           </div>
         </header>
         <div class="hb-fields">
@@ -1492,88 +1679,126 @@
         const selectMenu = $('tpl-select-menu');
         const dialog = $('hb-template-dialog');
         const panelSignal = (panelEvents = new AbortController()).signal;
-        const closeThemeMenu = bindMenu(theme, themeMenu, panelSignal);
-        const closeManageMenu = bindMenu(manage, manageMenu, panelSignal);
-        const closeSelectMenu = bindMenu(select, selectMenu, panelSignal);
+        const menus = createPanelMenus(panelSignal);
+        renderMenuOptions(themeMenu, Object.entries(themeLabels).map(([mode, label]) => ({
+            value: mode, label, icon: mode,
+        })), 'auto');
+        setMenuLabel(manage, '管理');
+        renderMenuOptions(manageMenu, [
+            { value: 'rename', label: '重命名', icon: 'rename', id: 'tpl-rename' },
+            { value: 'delete', label: '删除', icon: 'delete', id: 'tpl-del', danger: true },
+        ]);
         const refreshTheme = (mode) => {
             applyPanelTheme(root, mode);
-            theme.setAttribute('aria-label', `主题：${themeLabels[mode]}`);
-            theme.innerHTML = `${panelIcon(mode)}<span>${themeLabels[mode]}</span>${panelIcon('chevron')}`;
-            themeMenu.querySelectorAll('[data-theme-mode]').forEach((item) => {
-                item.setAttribute('aria-checked', String(item.dataset.themeMode === mode));
-            });
+            setMenuLabel(theme, themeLabels[mode], mode);
+            updateMenuChoice(themeMenu, mode);
         };
         try { refreshTheme(loadTheme()); }
         catch { refreshTheme('auto'); }
-        themeMenu.addEventListener('click', (event) => {
-            const mode = event.target.closest('[data-theme-mode]')?.dataset.themeMode;
-            if (!mode) return;
+        menus.bind(theme, themeMenu, (mode) => {
             try {
                 saveTheme(mode);
                 refreshTheme(mode);
             } catch (error) { alert(error.message); }
         });
         document.body.appendChild(root);
-        const panelObserver = new ResizeObserver(positionPanelPopups);
+        const panelObserver = new ResizeObserver(() => {
+            positionPanelPopups();
+            menus.position();
+        });
         panelObserver.observe(p);
         panelSignal.addEventListener('abort', () => panelObserver.disconnect(), { once: true });
 
-        const { readForm, writeForm } = bindTemplateForm(adapter.fields, p, $);
-
         let selectedTemplate;
         let formTemplateRevision;
-        const renderTemplateChoices = (templates, selectedId) => {
-            selectedTemplate = templates.find(({ id }) => id === selectedId);
-            $('tpl-select-current').textContent = selectedTemplate?.name || '新建';
-            manage.disabled = !selectedTemplate;
-            const options = [{ id: '', name: '新建' }, ...templates];
-            selectMenu.replaceChildren(...options.map(({ id, name }) => {
-                const item = document.createElement('button');
-                item.type = 'button';
-                item.className = 'hb-button';
-                item.tabIndex = -1;
-                item.dataset.templateId = id;
-                item.setAttribute('role', 'menuitemradio');
-                item.setAttribute('aria-checked', String(id === (selectedTemplate?.id || '')));
-                if (!id) item.innerHTML = panelIcon('plus');
-                const label = document.createElement('span');
-                label.textContent = name;
-                item.append(label);
-                return item;
-            }));
+        let libraryReadable = true;
+        const saveStatus = $('hb-tpl-save-status');
+        const setSaveStatus = (state) => {
+            if (saveStatus.dataset.state === state) return;
+            saveStatus.dataset.state = state;
+            saveStatus.textContent = {
+                new: '未保存', saved: '已保存', dirty: '有未保存修改', unknown: '保存状态无法核对',
+            }[state];
         };
-        const refreshSelect = (selectedId = selectedTemplate?.id) => renderTemplateChoices(loadTpls(pageType), selectedId);
+        const refreshSaveStatus = () => setSaveStatus(
+            !selectedTemplate ? 'new' : !libraryReadable ? 'unknown' : formMatches(selectedTemplate.fields) ? 'saved' : 'dirty',
+        );
+        const { readForm, writeForm, formMatches } = bindTemplateForm(adapter.fields, p, $, menus, refreshSaveStatus);
+        const renderTemplateChoices = (templates, selectedId) => {
+            libraryReadable = true;
+            selectedTemplate = templates.find(({ id }) => id === selectedId);
+            setMenuLabel(select, selectedTemplate?.name || '新建', selectedTemplate ? undefined : 'plus');
+            manage.disabled = !selectedTemplate;
+            const options = [
+                { value: '', label: '新建', icon: 'plus' },
+                ...templates.map(({ id, name }) => ({ value: id, label: name })),
+            ];
+            renderMenuOptions(selectMenu, options, selectedTemplate?.id || '');
+        };
+        const refreshSelect = (selectedId = selectedTemplate?.id) => {
+            renderTemplateChoices(loadTpls(pageType), selectedId);
+            refreshSaveStatus();
+        };
         try { refreshSelect(); }
         catch (error) {
             renderTemplateChoices([]);
+            refreshSaveStatus();
             alert(error.message);
         }
 
-        selectMenu.addEventListener('click', (event) => {
-            const selectedId = event.target.closest('[data-template-id]')?.dataset.templateId;
-            if (selectedId === undefined) return;
+        menus.bind(select, selectMenu, (selectedId) => {
             try {
-                refreshSelect(selectedId);
+                renderTemplateChoices(loadTpls(pageType), selectedId);
                 formTemplateRevision = selectedTemplate?.revision;
                 if (selectedTemplate) writeForm(selectedTemplate.fields);
+                else refreshSaveStatus();
             } catch (error) { alert(error.message); }
         });
+
+        const syncSelectedTemplate = () => {
+            if (!selectedTemplate) return;
+            try {
+                const { id, revision } = selectedTemplate;
+                const templates = loadTpls(pageType);
+                libraryReadable = true;
+                if (templates.find((template) => template.id === id)?.revision !== revision) {
+                    if (!selectMenu.hidden) menus.close(true);
+                    renderTemplateChoices(templates, id);
+                }
+                refreshSaveStatus();
+            } catch {
+                libraryReadable = false;
+                refreshSaveStatus();
+            }
+        };
+        window.addEventListener('focus', syncSelectedTemplate, { signal: panelSignal });
+        window.addEventListener('storage', (event) => {
+            if (event.key === libraryKey(pageType)) syncSelectedTemplate();
+        }, { signal: panelSignal });
 
         document.addEventListener('hb-template-undo', (event) => {
             const { type, id, restored, replacedFields, replacedRevision } = event.detail;
             if (type !== pageType) return;
-            const pendingEntry = [...p.querySelectorAll('.hb-relation-entry input')].some((input) => input.value.trim());
-            const showRestoredFields = id === selectedTemplate?.id && replacedFields && !pendingEntry &&
-                JSON.stringify(readForm(false)) === JSON.stringify(replacedFields);
+            const showRestoredFields = id === selectedTemplate?.id && replacedFields && formMatches(replacedFields);
             if (id === selectedTemplate?.id && formTemplateRevision === replacedRevision) formTemplateRevision = restored.revision;
-            refreshSelect();
+            renderTemplateChoices(loadTpls(pageType), selectedTemplate?.id);
             if (showRestoredFields) writeForm(restored.fields);
+            else refreshSaveStatus();
         }, { signal: panelSignal });
 
-        // 读取当前编辑页内容到表单
-        $('tpl-read').addEventListener('click', () => {
+        const confirmTemplateAction = bindTemplateDialog(dialog, panelSignal);
+
+        $('tpl-read').addEventListener('click', async () => {
             if (!adapter.read) { alert('该页面类型暂不支持读取'); return; }
-            writeForm(adapter.read());
+            const draftPath = location.pathname;
+            const confirmed = await confirmTemplateAction({
+                title: '读取页面内容',
+                message: '读取会替换面板中当前编辑的内容。点击「保存模板」后才会写入模板库。',
+                actionLabel: '确认读取',
+            });
+            if (confirmed === null || !root.isConnected || draftPath !== location.pathname) return;
+            try { writeForm(adapter.read()); }
+            catch (error) { alert(error.message); }
         });
 
         // 导出当前表单配置为 JSON 文件
@@ -1588,8 +1813,6 @@
             a.click();
             URL.revokeObjectURL(a.href);
         });
-
-        const confirmTemplateAction = bindTemplateDialog(dialog, panelSignal);
 
         const templateActions = {
             create: { title: '新建模板', actionLabel: '保存', message: '名称留空时使用标题。', name: '' },
@@ -1659,20 +1882,12 @@
             } catch (error) { alert(error.message); }
         };
         $('tpl-save').addEventListener('click', () => runTemplateAction(selectedTemplate ? 'overwrite' : 'create'));
-        manageMenu.addEventListener('click', (event) => {
-            const id = event.target.closest('button')?.id;
-            if (id === 'tpl-rename') runTemplateAction('rename');
-            if (id === 'tpl-del') runTemplateAction('delete');
-        });
+        menus.bind(manage, manageMenu, runTemplateAction);
 
         bindFillButton($('tpl-fill'), $('tpl-fill-label'), $('hb-fill-result'), adapter, readForm, panelSignal);
 
         const setPanelOpen = (open) => {
-            if (!open) {
-                closeThemeMenu();
-                closeManageMenu();
-                closeSelectMenu();
-            }
+            if (!open) menus.close();
             p.hidden = !open;
             p.inert = !open;
             toggle.setAttribute('aria-expanded', String(open));
