@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         小黑盒发布模板助手
 // @namespace    https://github.com/KaRuichin/heybox-publish-templates
-// @version      2.4.0
+// @version      2.4.1
 // @description  为小黑盒创作发布页注入模板面板，一键填充。支持图文（已完成）/文章（预留）/视频（预留）
 // @author       you
 // @match        https://www.xiaoheihe.cn/*
@@ -175,13 +175,34 @@
         },
     };
 
-    const relationPopup = () => [...document.querySelectorAll('.editor__model-frame')]
-        .find((frame) => frame.getClientRects().length);
+    const relationPopupVisible = (frame) => Boolean(frame?.getClientRects().length &&
+        getComputedStyle(frame).visibility !== 'hidden');
+    const relationPopup = () => [...document.querySelectorAll('.editor__model-frame')].find(relationPopupVisible);
     const relationButton = (kind) => [...document.querySelectorAll('.editor__add-btn')]
         .find((button) => button.textContent.trim() === RELATION_KINDS[kind].btnText);
     const closeRelationPopup = (frame) => frame?.querySelector('.editor__model-frame--close')?.click();
     const relationName = (kind, item) => item.querySelector(RELATION_KINDS[kind].titleSel)?.textContent.trim();
     const selectedRelations = (kind) => [...document.querySelectorAll(RELATION_KINDS[kind].selectedSel)];
+
+    async function finishRelationPopup(session, frame, clicked) {
+        const closed = () => !relationPopupVisible(frame);
+        let closeRequested = false;
+        await session.run(async ({ active, wait }) => {
+            if (closed()) return;
+            // 草稿中的条目可能先于弹窗的退场动画更新。
+            if (clicked && !closeRequested) {
+                await wait(closed, 600, 50);
+                if (!active()) return resumeSelection;
+                if (closed()) return;
+            }
+            if (!closeRequested) {
+                closeRequested = true;
+                closeRelationPopup(frame);
+            }
+            await wait(closed, 3000, 100);
+            if (!active()) return resumeSelection;
+        });
+    }
 
     // 提交一次后，只核对草稿中的结果。切回标签页时不重复点击。
     async function addRelation(session, kind, name) {
@@ -199,8 +220,10 @@
                     opening = false;
                 }
                 if (!frame) {
-                    const button = relationButton(kind);
-                    if (!button || relationPopup()) return 'missing';
+                    const button = await wait(() => !relationPopup() && relationButton(kind), 3000, 100);
+                    if (!active()) return resumeSelection;
+                    if (selected()) return 'selected';
+                    if (!button) return 'missing';
                     opening = true;
                     button.click();
                     frame = await wait(relationPopup, 3000, 100);
@@ -211,28 +234,18 @@
             if (!frame) return 'missing';
             const input = await wait(() => frame.querySelector('.editor__search-input--input'), 3000, 100);
             if (!active()) return resumeSelection;
-            if (!input) {
-                closeRelationPopup(frame);
-                return 'missing';
-            }
+            if (!input || relationPopup() !== frame) return 'missing';
             if (input.value !== name) setNativeInput(input, name);
             const item = await wait(() => [...frame.querySelectorAll(RELATION_KINDS[kind].itemSel)]
                 .find((entry) => entry.getClientRects().length && relationName(kind, entry) === name), 5000, 150);
             if (!active()) return resumeSelection;
-            if (relationPopup() !== frame) return 'missing';
-            if (!item) {
-                closeRelationPopup(frame);
-                return 'missing';
-            }
+            if (!item || relationPopup() !== frame) return 'missing';
             item.click();
             return 'clicked';
         });
-        if (result === 'selected') return true;
-        if (result !== 'clicked') return false;
-        const applied = await verifySelection(session, selected);
-        await session.run(() => {
-            if (frame === relationPopup()) closeRelationPopup(frame);
-        });
+        const clicked = result === 'clicked';
+        const applied = result === 'selected' || (clicked && await verifySelection(session, selected));
+        if (frame) await finishRelationPopup(session, frame, clicked);
         return applied;
     }
 
