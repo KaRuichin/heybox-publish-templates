@@ -552,6 +552,7 @@
         light: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
         dark: '<path d="M20.5 14.1A8.5 8.5 0 0 1 9.9 3.5a8.7 8.7 0 1 0 10.6 10.6Z"/>',
         close: '<path d="m6 6 12 12M18 6 6 18"/>',
+        discard: '<path d="M3 12a9 9 0 1 1 2 5.7M3 12V6m0 6h6"/>',
         clear: '<path d="m4 13 8-9a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3l-8 8H9l-5-5a1.5 1.5 0 0 1 0-2Zm4-4 8 8m-4 3h9"/>',
         delete: '<path d="M3 6h18m-11 4v7m4-7v7M6 6l1 14h10l1-14M9 6V3h6v3"/>',
         fill: '<path d="M3 12h12m-4-4 4 4-4 4m5-12h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/>',
@@ -920,83 +921,130 @@
     const pendingUndo = new Map();
     let lastPanelTop;
 
-    function findCenteredEditor(width, shifted, offset) {
+    function measureEditor(shifted, offset, viewportWidth) {
         const title = document.querySelector('.editor-title__container');
         const body = document.querySelector('.image-text__edit-content');
         if (!title || !body) return null;
 
         const scope = body.closest('main, [role="main"]') || document.body;
-        const bodyBounds = body.getBoundingClientRect();
+        const readBounds = (element) => {
+            const bounds = element.getBoundingClientRect();
+            const correction = shifted?.contains(element) ? offset : 0;
+            return { left: bounds.left + correction, right: bounds.right + correction,
+                top: bounds.top, bottom: bounds.bottom, width: bounds.width, height: bounds.height };
+        };
+        const bodyBounds = readBounds(body);
+        const titleBounds = readBounds(title);
+        if (!titleBounds.width || !bodyBounds.width) return null;
         const preview = [...scope.querySelectorAll('[class*="preview"], h1, h2, h3, h4, [role="heading"]')]
+            .filter((element) => !body.contains(element) &&
+                (String(element.className).includes('preview') || element.textContent.trim() === '预览'))
             .find((element) => {
-                if (body.contains(element) || (!String(element.className).includes('preview') && element.textContent.trim() !== '预览')) return false;
-                const bounds = element.getBoundingClientRect();
+                const bounds = readBounds(element);
                 return bounds.width && bounds.height && bounds.left >= bodyBounds.right - 10 &&
-                    bounds.top < bodyBounds.bottom && bounds.bottom > bodyBounds.top;
+                    bounds.top < bodyBounds.bottom && bounds.bottom > titleBounds.top;
             });
-        let centered;
+        const previewBounds = preview ? readBounds(preview) : bodyBounds;
+        const content = {
+            left: Math.min(titleBounds.left, bodyBounds.left, previewBounds.left),
+            right: Math.max(titleBounds.right, bodyBounds.right, previewBounds.right),
+        };
+        let layout;
         for (let candidate = body.parentElement; candidate && candidate !== document.body; candidate = candidate.parentElement) {
-            const bounds = candidate.getBoundingClientRect();
-            const correction = shifted?.contains(candidate) ? offset : 0;
-            const midpoint = (bounds.left + bounds.right) / 2 + correction;
-            const style = getComputedStyle(candidate);
-            if (candidate.contains(title) && (!preview || candidate.contains(preview)) &&
-                bounds.width > 0 && bounds.width < width && Math.abs(midpoint - width / 2) <= Math.max(24, width * .035) &&
-                (candidate === shifted || style.position === 'static' || (style.position === 'relative' && style.left === 'auto'))) {
-                centered = candidate;
+            if (candidate.contains(title) && (!preview || candidate.contains(preview))) {
+                const style = getComputedStyle(candidate);
+                const canMove = candidate === shifted || style.position === 'static' ||
+                    (style.position === 'relative' && ['auto', '0px'].includes(style.left) && style.right === 'auto');
+                const bounds = readBounds(candidate);
+                if (canMove && bounds.left <= content.left + 1 && bounds.right >= content.right - 1) {
+                    const bounded = bounds.left > 0 && bounds.right < viewportWidth;
+                    if (bounded) layout = { element: candidate, left: bounds.left, right: bounds.right };
+                    else {
+                        // A full-width wrapper can still contain a bounded editor and preview.
+                        layout ||= { element: candidate, ...content };
+                        break;
+                    }
+                }
             }
             if (candidate === scope) break;
         }
-        return centered;
+        return layout;
     }
 
     function bindEditorAvoidance(panel, signal) {
+        const minPanelWidth = 280;
+        const gap = 12;
         let shifted;
         let offset = 0;
-        let frame;
-        const reset = () => {
+        let observedEditor;
+        let pendingUpdate;
+        const resetOffset = () => {
             shifted?.removeAttribute('data-hb-editor-offset');
             shifted?.style.removeProperty('--hb-editor-offset');
             shifted = null;
             offset = 0;
         };
+        const setWidth = (width) => {
+            const value = width ? width + 'px' : '';
+            if (panel.style.getPropertyValue('--hb-avoid-width') !== value) {
+                panel.style.setProperty('--hb-avoid-width', value);
+            }
+        };
         const update = () => {
-            if (signal.aborted || panel.hidden) { reset(); return; }
-            const width = document.documentElement.clientWidth;
-            const edge = Number.parseFloat(getComputedStyle(panel).getPropertyValue('--hb-edge')) || 8;
-            const editor = findCenteredEditor(width, shifted, offset);
-            if (!editor) { reset(); return; }
-            if (editor !== shifted) reset();
-            const bounds = editor.getBoundingClientRect();
-            const distance = Math.ceil(bounds.right + offset + 12 - panel.getBoundingClientRect().left);
-            if (distance <= 0 || distance > bounds.left + offset - edge) { reset(); return; }
+            if (signal.aborted || panel.hidden) { resetOffset(); setWidth(0); return; }
+            const viewportWidth = document.documentElement.clientWidth;
+            const style = getComputedStyle(panel);
+            const edge = Number.parseFloat(style.getPropertyValue('--hb-edge')) || 8;
+            const preferredWidth = Number.parseFloat(style.getPropertyValue('--hb-panel-width')) || 400;
+            const layout = measureEditor(shifted, offset, viewportWidth);
+            if (layout?.element !== observedEditor) {
+                if (observedEditor) resizeObserver.unobserve(observedEditor);
+                observedEditor = layout?.element;
+                if (observedEditor) resizeObserver.observe(observedEditor);
+            }
+            if (!layout) { resetOffset(); setWidth(0); return; }
+            if (shifted !== layout.element) resetOffset();
+            const rightSpace = Math.floor(viewportWidth - edge - gap - layout.right);
+            const leftSpace = Math.floor(layout.left - edge);
+            const availableWidth = Math.min(preferredWidth, rightSpace + Math.max(0, leftSpace));
+            if (availableWidth < minPanelWidth || leftSpace < 0) { resetOffset(); setWidth(0); return; }
+            setWidth(availableWidth < preferredWidth ? availableWidth : 0);
+            const distance = Math.max(0, availableWidth - rightSpace);
+            if (!distance) { resetOffset(); return; }
             if (distance === offset) return;
-            shifted = editor;
+            shifted = layout.element;
             offset = distance;
             shifted.style.setProperty('--hb-editor-offset', '-' + offset + 'px');
             shifted.setAttribute('data-hb-editor-offset', '');
         };
         const schedule = () => {
-            if (panel.hidden || frame !== undefined) return;
-            frame = requestAnimationFrame(() => {
-                frame = undefined;
+            if (panel.hidden || pendingUpdate !== undefined) return;
+            pendingUpdate = setTimeout(() => {
+                pendingUpdate = undefined;
                 update();
-            });
+            }, 16);
         };
         const observer = new MutationObserver(schedule);
-        const observe = (open) => {
-            if (open) observer.observe(document.body, { childList: true, subtree: true });
-            else observer.disconnect();
-            update();
+        const resizeObserver = new ResizeObserver(schedule);
+        const stopObserving = () => {
+            observer.disconnect();
+            resizeObserver.disconnect();
+            observedEditor = undefined;
+            if (pendingUpdate !== undefined) clearTimeout(pendingUpdate);
+            pendingUpdate = undefined;
+            resetOffset();
+            setWidth(0);
         };
         window.addEventListener('resize', schedule, { signal });
+        window.visualViewport?.addEventListener('resize', schedule, { signal });
         window.addEventListener('hb-editor-route', schedule, { signal });
-        signal.addEventListener('abort', () => {
-            observer.disconnect();
-            if (frame !== undefined) cancelAnimationFrame(frame);
-            reset();
-        }, { once: true });
-        return observe;
+        signal.addEventListener('abort', stopObserving, { once: true });
+        return (open) => {
+            if (!open) { stopObserving(); return; }
+            observer.observe(document.body, { childList: true, subtree: true });
+            resizeObserver.observe(document.documentElement);
+            update();
+        };
     }
 
     function positionPanelPopups() {
@@ -1188,6 +1236,7 @@
         --hb-panel-bottom: calc(var(--hb-toggle-bottom) + 48px);
         --hb-padding: 16px;
         --hb-popup-space: 0px;
+        --hb-panel-width: 400px;
         --hb-motion-duration: 160ms;
         --hb-motion-easing: cubic-bezier(.2, .65, .3, 1);
         color: var(--hb-text);
@@ -1289,7 +1338,7 @@
         display: flex;
         flex-direction: column;
         box-sizing: border-box;
-        width: min(400px, calc(100% - 2 * var(--hb-edge)));
+        width: min(var(--hb-avoid-width, var(--hb-panel-width)), calc(100% - 2 * var(--hb-edge)));
         max-height: calc(100vh - var(--hb-panel-bottom) - var(--hb-edge) - var(--hb-popup-space));
         max-height: calc(100dvh - var(--hb-panel-bottom) - var(--hb-edge) - var(--hb-popup-space));
         overflow: hidden;
@@ -1464,9 +1513,10 @@
       #hb-tpl-panel .hb-relation-icon img[hidden] { display: none; }
       #hb-tpl-panel :is(.hb-relation-status, .hb-relation-limit) { color: var(--hb-muted); font-size: 12px; }
       #hb-tpl-panel :is(.hb-relation-status, .hb-relation-limit):not(:empty) { display: block; margin-top: 4px; }
-      #hb-tpl-panel :is(.grp-reprint, .grp-original) {
-        padding-left: 10px;
-        border-left: 2px solid var(--hb-line);
+      #hb-tpl-panel .hb-field-group {
+        padding-inline-start: 12px;
+        border-inline-start: 2px solid var(--hb-line);
+        margin-block: 12px;
       }
       /* 模板切换时先按最终字段布局测量面板，避免退场字段占位。 */
       #hb-tpl-panel.hb-resizing :is(.grp-reprint, .grp-original) { transition: none; }
@@ -1477,7 +1527,6 @@
         border-top: 1px solid var(--hb-line);
       }
       #hb-tpl-panel .hb-actions .hb-button { min-width: 0; }
-      #hb-tpl-panel #tpl-clear { grid-column: 1 / -1; }
       #hb-tpl-panel .hb-field-change {
         display: inline-block;
         margin-inline: 6px;
@@ -1486,12 +1535,13 @@
         font-weight: 600;
       }
       #hb-tpl-panel .hb-field-change[hidden] { display: none; }
-      #hb-tpl-panel .hb-field[data-hb-changed] {
-        outline: 1px solid var(--hb-accent);
-        outline-offset: 3px;
-        border-radius: 8px;
-      }
-      #hb-tpl-panel .hb-field[data-hb-changed] > .hb-label { display: inline-block; }
+      #hb-tpl-panel .hb-field-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin-bottom: 4px; }
+      #hb-tpl-panel .hb-field-heading > .hb-label { margin: 0; }
+      #hb-tpl-panel .hb-field-heading > .hb-field-change { margin-inline: 0; }
+      #hb-tpl-panel .hb-field[data-hb-changed] :is(textarea, input:not([type="checkbox"]), .hb-menu-trigger),
+      #hb-tpl-panel .hb-relation-field[data-hb-changed] { border-color: var(--hb-accent); }
+      #hb-tpl-panel .hb-field[data-hb-changed] legend { color: var(--hb-accent); }
+      #hb-tpl-panel #tpl-discard:not(:disabled) { color: var(--hb-accent); }
       #hb-fill-result {
         grid-column: 1 / -1;
         color: var(--hb-muted);
@@ -1557,12 +1607,11 @@
 
     // 根据 fields 生成表单 HTML
     function renderPanelField(f) {
-        const groupClass = f.group ? ` grp-${f.group}` : '';
         const relationClass = f.pick ? ' hb-relation-field' : '';
         const changed = '<span class="hb-field-change" hidden>已修改</span>';
         const wrap = (inner) => {
-            return `<div class="hb-field${groupClass}${relationClass}" ${f.group ? 'hidden inert' : ''}>
-                <label class="hb-label" for="fld-${f.key}">${f.label}</label>${changed}${inner}</div>`;
+            return `<div class="hb-field${relationClass}">
+                <div class="hb-field-heading"><label class="hb-label" for="fld-${f.key}">${f.label}</label>${changed}</div>${inner}</div>`;
         };
         if (f.type === 'text') {
             const input = `<input id="fld-${f.key}" ${f.attr || ''} ${f.pick ? `aria-describedby="hb-limit-${f.key}"` : ''} placeholder="${f.ph || ''}">`;
@@ -1583,10 +1632,26 @@
         }
         if (f.type === 'checkbox') {
             const boxes = f.opts.map((o) => `<label class="hb-check"><input type="checkbox" value="${o}">${o}</label>`).join('');
-            return `<fieldset class="hb-field${groupClass}" id="fld-${f.key}" ${f.group ? 'hidden inert' : ''}>
+            return `<fieldset class="hb-field" id="fld-${f.key}">
                 <legend>${f.label}${changed}</legend><div class="hb-checks">${boxes}</div></fieldset>`;
         }
         return '';
+    }
+
+    function renderPanelFields(fields) {
+        const groups = new Map();
+        for (const field of fields) {
+            if (!field.group) continue;
+            if (!groups.has(field.group)) groups.set(field.group, []);
+            groups.get(field.group).push(field);
+        }
+        const rendered = new Set();
+        return fields.map((field) => {
+            if (!field.group) return renderPanelField(field);
+            if (rendered.has(field.group)) return '';
+            rendered.add(field.group);
+            return `<div class="hb-field-group grp-${field.group}" hidden inert>${groups.get(field.group).map(renderPanelField).join('')}</div>`;
+        }).join('');
     }
 
     function normalizeFieldValue(field, value) {
@@ -1684,7 +1749,7 @@
             }).map(({ key }) => key));
         };
         const markChanges = (changed) => {
-            const hiddenChange = [...changed].some((key) => fieldElements.get(key).hidden);
+            const hiddenChange = [...changed].some((key) => fieldElements.get(key).closest('.hb-field-group[hidden]'));
             for (const [key, element] of fieldElements) {
                 const indicatesHiddenChange = key === 'contentDecl' && hiddenChange;
                 const dirty = changed.has(key) || indicatesHiddenChange;
@@ -1784,7 +1849,7 @@
           </div>
         </header>
         <div class="hb-fields">
-          ${adapter.fields.map(renderPanelField).join('')}
+          ${renderPanelFields(adapter.fields)}
         </div>
         <footer class="hb-actions">
           <button type="button" class="hb-button hb-fill" id="tpl-fill">${panelIcon('fill')}<span id="tpl-fill-label">填入编辑器</span></button>
@@ -1792,6 +1857,7 @@
           <button type="button" class="hb-button" id="tpl-read">${panelIcon('read')}<span>读取页面内容</span></button>
           <button type="button" class="hb-button" id="tpl-export">${panelIcon('export')}<span>导出 JSON</span></button>
           <button type="button" class="hb-button hb-delete" id="tpl-clear">${panelIcon('clear')}<span>清空内容</span></button>
+          <button type="button" class="hb-button" id="tpl-discard" disabled>${panelIcon('discard')}<span>放弃修改</span></button>
           <span id="hb-fill-result" role="status"></span>
         </footer>
       </section>
@@ -1857,6 +1923,7 @@
         let formTemplateRevision;
         let libraryReadable = true;
         const saveStatus = $('hb-tpl-save-status');
+        const discardButton = $('tpl-discard');
         const setSaveStatus = (state) => {
             if (saveStatus.dataset.state === state) return;
             saveStatus.dataset.state = state;
@@ -1867,6 +1934,7 @@
         const refreshSaveStatus = () => {
             const changed = changedFields(libraryReadable ? selectedTemplate?.fields : null);
             markChanges(changed);
+            discardButton.disabled = !selectedTemplate || !libraryReadable || !changed.size;
             if (!selectedTemplate) setSaveStatus('new');
             else if (!libraryReadable) setSaveStatus('unknown');
             else setSaveStatus(changed.size ? 'dirty' : 'saved');
@@ -1895,13 +1963,15 @@
             alert(error.message);
         }
 
-        menus.bind(select, selectMenu, (selectedId) => {
-            try {
-                renderTemplateChoices(loadTpls(pageType), selectedId);
-                formTemplateRevision = selectedTemplate?.revision;
-                if (selectedTemplate) panelResize.update(() => writeForm(selectedTemplate.fields));
-                else refreshSaveStatus();
-            } catch (error) { alert(error.message); }
+        const loadTemplateForm = (id) => {
+            renderTemplateChoices(loadTpls(pageType), id);
+            formTemplateRevision = selectedTemplate?.revision;
+            if (selectedTemplate) panelResize.update(() => writeForm(selectedTemplate.fields));
+            else refreshSaveStatus();
+        };
+        menus.bind(select, selectMenu, (id) => {
+            try { loadTemplateForm(id); }
+            catch (error) { alert(error.message); }
         });
 
         const syncSelectedTemplate = () => {
@@ -1948,6 +2018,22 @@
             if (confirmed === null || !root.isConnected || draftPath !== location.pathname) return;
             try { writeForm(adapter.read()); }
             catch (error) { alert(error.message); }
+        });
+
+        discardButton.addEventListener('click', async () => {
+            if (discardButton.disabled) return;
+            const { id, name } = selectedTemplate;
+            const path = location.pathname;
+            const confirmed = await confirmTemplateAction({
+                title: '放弃修改',
+                message: `恢复「${name}」的已保存内容？当前未保存的修改将被清除。`,
+                actionLabel: '确认放弃',
+            });
+            if (confirmed === null || !root.isConnected || path !== location.pathname || selectedTemplate?.id !== id) return;
+            try {
+                loadTemplateForm(id);
+                if (!selectedTemplate) alert('该模板已不存在。');
+            } catch (error) { alert(error.message); }
         });
 
         $('tpl-clear').addEventListener('click', async () => {
