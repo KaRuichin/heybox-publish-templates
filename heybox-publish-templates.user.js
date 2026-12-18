@@ -958,7 +958,7 @@
                 const bounds = readBounds(candidate);
                 if (canMove && bounds.left <= content.left + 1 && bounds.right >= content.right - 1) {
                     const bounded = bounds.left > 0 && bounds.right < viewportWidth;
-                    if (bounded) layout = { element: candidate, left: bounds.left, right: bounds.right };
+                    if (bounded) layout = { element: candidate, left: bounds.left, right: preview ? content.right : bounds.right };
                     else {
                         // A full-width wrapper can still contain a bounded editor and preview.
                         layout ||= { element: candidate, ...content };
@@ -971,7 +971,7 @@
         return layout;
     }
 
-    function bindEditorAvoidance(panel, signal) {
+    function bindEditorAvoidance(panel, signal, onPositionChange) {
         const minPanelWidth = 280;
         const gap = 12;
         let shifted;
@@ -984,14 +984,22 @@
             shifted = null;
             offset = 0;
         };
-        const setWidth = (width) => {
-            const value = width ? width + 'px' : '';
-            if (panel.style.getPropertyValue('--hb-avoid-width') !== value) {
-                panel.style.setProperty('--hb-avoid-width', value);
+        const setPanelPosition = (width = 0, right = 0) => {
+            const values = [
+                ['--hb-avoid-width', width ? width + 'px' : ''],
+                ['--hb-docked-right', right ? right + 'px' : ''],
+            ];
+            let changed = false;
+            for (const [property, value] of values) {
+                if (panel.style.getPropertyValue(property) === value) continue;
+                if (value) panel.style.setProperty(property, value);
+                else panel.style.removeProperty(property);
+                changed = true;
             }
+            if (changed) onPositionChange();
         };
         const update = () => {
-            if (signal.aborted || panel.hidden) { resetOffset(); setWidth(0); return; }
+            if (signal.aborted || panel.hidden) { resetOffset(); setPanelPosition(); return; }
             const viewportWidth = document.documentElement.clientWidth;
             const style = getComputedStyle(panel);
             const edge = Number.parseFloat(style.getPropertyValue('--hb-edge')) || 8;
@@ -1002,13 +1010,14 @@
                 observedEditor = layout?.element;
                 if (observedEditor) resizeObserver.observe(observedEditor);
             }
-            if (!layout) { resetOffset(); setWidth(0); return; }
+            if (!layout) { resetOffset(); setPanelPosition(); return; }
             if (shifted !== layout.element) resetOffset();
             const rightSpace = Math.floor(viewportWidth - edge - gap - layout.right);
             const leftSpace = Math.floor(layout.left - edge);
             const availableWidth = Math.min(preferredWidth, rightSpace + Math.max(0, leftSpace));
-            if (availableWidth < minPanelWidth || leftSpace < 0) { resetOffset(); setWidth(0); return; }
-            setWidth(availableWidth < preferredWidth ? availableWidth : 0);
+            if (availableWidth < minPanelWidth || leftSpace < 0) { resetOffset(); setPanelPosition(); return; }
+            const unusedRightSpace = Math.max(0, rightSpace - availableWidth);
+            setPanelPosition(availableWidth < preferredWidth ? availableWidth : 0, edge + unusedRightSpace);
             const distance = Math.max(0, availableWidth - rightSpace);
             if (!distance) { resetOffset(); return; }
             if (distance === offset) return;
@@ -1033,7 +1042,7 @@
             if (pendingUpdate !== undefined) clearTimeout(pendingUpdate);
             pendingUpdate = undefined;
             resetOffset();
-            setWidth(0);
+            setPanelPosition();
         };
         window.addEventListener('resize', schedule, { signal });
         window.visualViewport?.addEventListener('resize', schedule, { signal });
@@ -1232,8 +1241,9 @@
         --hb-danger: #aa253e;
         --hb-shadow: 0 12px 36px #18233829;
         --hb-edge: 16px;
-        --hb-toggle-bottom: 96px;
-        --hb-panel-bottom: calc(var(--hb-toggle-bottom) + 48px);
+        --hb-toggle-bottom: max(var(--hb-edge), env(safe-area-inset-bottom, 0px));
+        --hb-toggle-height: 34px;
+        --hb-panel-bottom: calc(var(--hb-toggle-bottom) + var(--hb-toggle-height) + 8px);
         --hb-padding: 16px;
         --hb-popup-space: 0px;
         --hb-panel-width: 400px;
@@ -1304,6 +1314,7 @@
         position: fixed;
         right: var(--hb-edge);
         bottom: var(--hb-toggle-bottom);
+        min-height: var(--hb-toggle-height);
         z-index: 99998;
         box-shadow: var(--hb-shadow);
       }
@@ -1332,7 +1343,7 @@
       }
       #hb-tpl-panel {
         position: fixed;
-        right: var(--hb-edge);
+        right: var(--hb-docked-right, var(--hb-edge));
         bottom: var(--hb-panel-bottom);
         z-index: 99999;
         display: flex;
@@ -1593,7 +1604,6 @@
         #hb-tpl-ui { --hb-edge: 8px; --hb-padding: 10px; }
       }
       @media (max-height: 540px) {
-        #hb-tpl-ui { --hb-toggle-bottom: 8px; }
         #hb-tpl-panel .hb-header, #hb-tpl-panel .hb-actions { padding-block: 6px; }
       }
       @media (prefers-reduced-motion: reduce) {
@@ -1910,13 +1920,14 @@
             } catch (error) { alert(error.message); }
         });
         document.body.appendChild(root);
-        const panelObserver = new ResizeObserver(() => {
+        const positionOverlays = () => {
             positionPanelPopups();
             menus.position();
-        });
+        };
+        const panelObserver = new ResizeObserver(positionOverlays);
         panelObserver.observe(p);
         const panelResize = bindPanelResize(p, panelSignal);
-        const avoidEditor = bindEditorAvoidance(p, panelSignal);
+        const avoidEditor = bindEditorAvoidance(p, panelSignal, positionOverlays);
         panelSignal.addEventListener('abort', () => panelObserver.disconnect(), { once: true });
 
         let selectedTemplate;
