@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         小黑盒发布模板助手
 // @namespace    https://github.com/KaRuichin/heybox-publish-templates
-// @version      2.5.0
+// @version      2.5.1
 // @description  为小黑盒创作发布页注入模板面板，一键填充。支持图文（已完成）/文章（预留）/视频（预留）
 // @author       you
 // @match        https://www.xiaoheihe.cn/*
@@ -736,6 +736,51 @@
         ? names.filter((name) => typeof name === 'string').map((name) => name.trim()).filter(Boolean)
         : [];
 
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+    function animatePanelElement(element, keyframes) {
+        if (reducedMotion.matches) return;
+        const style = getComputedStyle(element);
+        const duration = Number.parseFloat(style.getPropertyValue('--hb-motion-duration'));
+        if (!duration) return;
+        return element.animate(keyframes, { duration, easing: style.getPropertyValue('--hb-motion-easing').trim() });
+    }
+
+    function bindPanelResize(panel, signal) {
+        let animation;
+        const cancel = () => {
+            animation?.cancel();
+            animation = undefined;
+        };
+        signal.addEventListener('abort', cancel, { once: true });
+        reducedMotion.addEventListener('change', () => {
+            if (reducedMotion.matches) cancel();
+        }, { signal });
+
+        const update = (render) => {
+            if (panel.hidden || reducedMotion.matches) {
+                cancel();
+                render();
+                return;
+            }
+            const previousHeight = panel.getBoundingClientRect().height;
+            cancel();
+            panel.classList.add('hb-resizing');
+            let nextHeight;
+            try {
+                render();
+                nextHeight = panel.getBoundingClientRect().height;
+            } finally {
+                panel.classList.remove('hb-resizing');
+            }
+            if (Math.abs(nextHeight - previousHeight) < 1) return;
+            animation = animatePanelElement(panel, [
+                { height: previousHeight + 'px' }, { height: nextHeight + 'px' },
+            ]);
+        };
+        return { update, cancel };
+    }
+
     function createRelationField(field, element, onChange) {
         const input = element.querySelector('input');
         const list = element.querySelector('ol');
@@ -743,7 +788,6 @@
         const hint = element.querySelector('.hb-relation-limit');
         const addButton = element.querySelector('.hb-relation-add');
         const addTarget = addButton.parentElement;
-        const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
         const inputNames = () => input.value.split(/[,，]/).map((name) => name.trim()).filter(Boolean);
         let items = [];
 
@@ -807,10 +851,9 @@
                         items.forEach((item, i) => {
                             const row = list.children[i];
                             const delta = previousTop.get(item) - row.getBoundingClientRect().top;
-                            if (delta) row.animate(
-                                [{ transform: `translateY(${delta}px)` }, { transform: 'translateY(0)' }],
-                                { duration: 160, easing: 'cubic-bezier(.2, .65, .3, 1)' },
-                            );
+                            if (delta) animatePanelElement(row, [
+                                { transform: `translateY(${delta}px)` }, { transform: 'translateY(0)' },
+                            ]);
                         });
                     });
                     row.append(control);
@@ -1135,6 +1178,25 @@
         z-index: 99998;
         box-shadow: var(--hb-shadow);
       }
+      :is(#hb-tpl-panel, #hb-tpl-panel .hb-menu, #hb-tpl-panel .grp-reprint, #hb-tpl-panel .grp-original) {
+        --hb-motion-offset: -4px;
+        transition-property: opacity, translate, display;
+        transition-duration: var(--hb-motion-duration);
+        transition-timing-function: var(--hb-motion-easing);
+        transition-behavior: allow-discrete;
+      }
+      :is(#hb-tpl-panel, #hb-tpl-panel .hb-menu, #hb-tpl-panel .grp-reprint, #hb-tpl-panel .grp-original)[hidden] {
+        display: none;
+        opacity: 0;
+        translate: 0 var(--hb-motion-offset);
+        pointer-events: none;
+      }
+      @starting-style {
+        :is(#hb-tpl-panel, #hb-tpl-panel .hb-menu, #hb-tpl-panel .grp-reprint, #hb-tpl-panel .grp-original):not([hidden]) {
+          opacity: 0;
+          translate: 0 var(--hb-motion-offset);
+        }
+      }
       #hb-tpl-panel {
         position: fixed;
         right: var(--hb-edge);
@@ -1151,20 +1213,8 @@
         border-radius: 16px;
         background: var(--hb-surface);
         box-shadow: var(--hb-shadow);
-        transition: opacity var(--hb-motion-duration) var(--hb-motion-easing),
-          translate var(--hb-motion-duration) var(--hb-motion-easing),
-          background-color var(--hb-motion-duration), border-color var(--hb-motion-duration),
-          box-shadow var(--hb-motion-duration), display var(--hb-motion-duration);
-        transition-behavior: allow-discrete;
-      }
-      #hb-tpl-panel[hidden] {
-        display: none;
-        opacity: 0;
-        translate: 0 6px;
-        pointer-events: none;
-      }
-      @starting-style {
-        #hb-tpl-panel:not([hidden]) { opacity: 0; translate: 0 6px; }
+        --hb-motion-offset: 6px;
+        transition-property: opacity, translate, display, background-color, border-color, box-shadow;
       }
       #hb-tpl-panel .hb-header, #hb-tpl-panel .hb-actions {
         flex: none;
@@ -1205,21 +1255,9 @@
         background: var(--hb-surface);
         color: var(--hb-text);
         box-shadow: var(--hb-shadow);
-        --hb-menu-offset: -4px;
-        transition: opacity var(--hb-motion-duration), translate var(--hb-motion-duration) var(--hb-motion-easing),
-          display var(--hb-motion-duration), overlay var(--hb-motion-duration);
-        transition-behavior: allow-discrete;
+        transition-property: opacity, translate, display, overlay;
       }
-      #hb-tpl-panel .hb-menu[data-side="above"] { --hb-menu-offset: 4px; }
-      #hb-tpl-panel .hb-menu[hidden] {
-        display: none;
-        opacity: 0;
-        translate: 0 var(--hb-menu-offset);
-        pointer-events: none;
-      }
-      @starting-style {
-        #hb-tpl-panel .hb-menu:not([hidden]) { opacity: 0; translate: 0 var(--hb-menu-offset); }
-      }
+      #hb-tpl-panel .hb-menu[data-side="above"] { --hb-motion-offset: 4px; }
       #hb-tpl-panel .hb-menu button {
         justify-content: flex-start;
         min-width: 0;
@@ -1345,18 +1383,9 @@
       #hb-tpl-panel :is(.grp-reprint, .grp-original) {
         padding-left: 10px;
         border-left: 2px solid var(--hb-line);
-        transition: opacity var(--hb-motion-duration), translate var(--hb-motion-duration) var(--hb-motion-easing),
-          display var(--hb-motion-duration);
-        transition-behavior: allow-discrete;
       }
-      #hb-tpl-panel :is(.grp-reprint, .grp-original)[hidden] {
-        display: none;
-        opacity: 0;
-        translate: 0 -4px;
-      }
-      @starting-style {
-        #hb-tpl-panel :is(.grp-reprint, .grp-original):not([hidden]) { opacity: 0; translate: 0 -4px; }
-      }
+      /* 模板切换时先按最终字段布局测量面板，避免退场字段占位。 */
+      #hb-tpl-panel.hb-resizing :is(.grp-reprint, .grp-original) { transition: none; }
       #hb-tpl-panel .hb-actions {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1707,6 +1736,7 @@
             menus.position();
         });
         panelObserver.observe(p);
+        const panelResize = bindPanelResize(p, panelSignal);
         panelSignal.addEventListener('abort', () => panelObserver.disconnect(), { once: true });
 
         let selectedTemplate;
@@ -1750,7 +1780,7 @@
             try {
                 renderTemplateChoices(loadTpls(pageType), selectedId);
                 formTemplateRevision = selectedTemplate?.revision;
-                if (selectedTemplate) writeForm(selectedTemplate.fields);
+                if (selectedTemplate) panelResize.update(() => writeForm(selectedTemplate.fields));
                 else refreshSaveStatus();
             } catch (error) { alert(error.message); }
         });
@@ -1887,7 +1917,10 @@
         bindFillButton($('tpl-fill'), $('tpl-fill-label'), $('hb-fill-result'), adapter, readForm, panelSignal);
 
         const setPanelOpen = (open) => {
-            if (!open) menus.close();
+            if (!open) {
+                menus.close();
+                panelResize.cancel();
+            }
             p.hidden = !open;
             p.inert = !open;
             toggle.setAttribute('aria-expanded', String(open));
