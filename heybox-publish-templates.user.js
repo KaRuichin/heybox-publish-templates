@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         小黑盒发布模板助手
 // @namespace    https://github.com/KaRuichin/heybox-publish-templates
-// @version      2.5.1
+// @version      2.6.0
 // @description  为小黑盒创作发布页注入模板面板，一键填充。支持图文（已完成）/文章（预留）/视频（预留）
 // @author       you
 // @match        https://www.xiaoheihe.cn/*
@@ -552,6 +552,7 @@
         light: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
         dark: '<path d="M20.5 14.1A8.5 8.5 0 0 1 9.9 3.5a8.7 8.7 0 1 0 10.6 10.6Z"/>',
         close: '<path d="m6 6 12 12M18 6 6 18"/>',
+        clear: '<path d="m4 13 8-9a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3l-8 8H9l-5-5a1.5 1.5 0 0 1 0-2Zm4-4 8 8m-4 3h9"/>',
         delete: '<path d="M3 6h18m-11 4v7m4-7v7M6 6l1 14h10l1-14M9 6V3h6v3"/>',
         fill: '<path d="M3 12h12m-4-4 4 4-4 4m5-12h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/>',
         save: '<path d="M4 4h13l3 3v13H4zM8 4v5h8V4M8 20v-6h8v6"/>',
@@ -919,6 +920,85 @@
     const pendingUndo = new Map();
     let lastPanelTop;
 
+    function findCenteredEditor(width, shifted, offset) {
+        const title = document.querySelector('.editor-title__container');
+        const body = document.querySelector('.image-text__edit-content');
+        if (!title || !body) return null;
+
+        const scope = body.closest('main, [role="main"]') || document.body;
+        const bodyBounds = body.getBoundingClientRect();
+        const preview = [...scope.querySelectorAll('[class*="preview"], h1, h2, h3, h4, [role="heading"]')]
+            .find((element) => {
+                if (body.contains(element) || (!String(element.className).includes('preview') && element.textContent.trim() !== '预览')) return false;
+                const bounds = element.getBoundingClientRect();
+                return bounds.width && bounds.height && bounds.left >= bodyBounds.right - 10 &&
+                    bounds.top < bodyBounds.bottom && bounds.bottom > bodyBounds.top;
+            });
+        let centered;
+        for (let candidate = body.parentElement; candidate && candidate !== document.body; candidate = candidate.parentElement) {
+            const bounds = candidate.getBoundingClientRect();
+            const correction = shifted?.contains(candidate) ? offset : 0;
+            const midpoint = (bounds.left + bounds.right) / 2 + correction;
+            const style = getComputedStyle(candidate);
+            if (candidate.contains(title) && (!preview || candidate.contains(preview)) &&
+                bounds.width > 0 && bounds.width < width && Math.abs(midpoint - width / 2) <= Math.max(24, width * .035) &&
+                (candidate === shifted || style.position === 'static' || (style.position === 'relative' && style.left === 'auto'))) {
+                centered = candidate;
+            }
+            if (candidate === scope) break;
+        }
+        return centered;
+    }
+
+    function bindEditorAvoidance(panel, signal) {
+        let shifted;
+        let offset = 0;
+        let frame;
+        const reset = () => {
+            shifted?.removeAttribute('data-hb-editor-offset');
+            shifted?.style.removeProperty('--hb-editor-offset');
+            shifted = null;
+            offset = 0;
+        };
+        const update = () => {
+            if (signal.aborted || panel.hidden) { reset(); return; }
+            const width = document.documentElement.clientWidth;
+            const edge = Number.parseFloat(getComputedStyle(panel).getPropertyValue('--hb-edge')) || 8;
+            const editor = findCenteredEditor(width, shifted, offset);
+            if (!editor) { reset(); return; }
+            if (editor !== shifted) reset();
+            const bounds = editor.getBoundingClientRect();
+            const distance = Math.ceil(bounds.right + offset + 12 - panel.getBoundingClientRect().left);
+            if (distance <= 0 || distance > bounds.left + offset - edge) { reset(); return; }
+            if (distance === offset) return;
+            shifted = editor;
+            offset = distance;
+            shifted.style.setProperty('--hb-editor-offset', '-' + offset + 'px');
+            shifted.setAttribute('data-hb-editor-offset', '');
+        };
+        const schedule = () => {
+            if (panel.hidden || frame !== undefined) return;
+            frame = requestAnimationFrame(() => {
+                frame = undefined;
+                update();
+            });
+        };
+        const observer = new MutationObserver(schedule);
+        const observe = (open) => {
+            if (open) observer.observe(document.body, { childList: true, subtree: true });
+            else observer.disconnect();
+            update();
+        };
+        window.addEventListener('resize', schedule, { signal });
+        window.addEventListener('hb-editor-route', schedule, { signal });
+        signal.addEventListener('abort', () => {
+            observer.disconnect();
+            if (frame !== undefined) cancelAnimationFrame(frame);
+            reset();
+        }, { once: true });
+        return observe;
+    }
+
     function positionPanelPopups() {
         const panel = document.getElementById('hb-tpl-panel');
         const root = panel?.closest('#hb-tpl-ui');
@@ -1197,6 +1277,10 @@
           translate: 0 var(--hb-motion-offset);
         }
       }
+      [data-hb-editor-offset] {
+        position: relative;
+        left: var(--hb-editor-offset);
+      }
       #hb-tpl-panel {
         position: fixed;
         right: var(--hb-edge);
@@ -1393,6 +1477,21 @@
         border-top: 1px solid var(--hb-line);
       }
       #hb-tpl-panel .hb-actions .hb-button { min-width: 0; }
+      #hb-tpl-panel #tpl-clear { grid-column: 1 / -1; }
+      #hb-tpl-panel .hb-field-change {
+        display: inline-block;
+        margin-inline: 6px;
+        color: var(--hb-accent);
+        font-size: 12px;
+        font-weight: 600;
+      }
+      #hb-tpl-panel .hb-field-change[hidden] { display: none; }
+      #hb-tpl-panel .hb-field[data-hb-changed] {
+        outline: 1px solid var(--hb-accent);
+        outline-offset: 3px;
+        border-radius: 8px;
+      }
+      #hb-tpl-panel .hb-field[data-hb-changed] > .hb-label { display: inline-block; }
       #hb-fill-result {
         grid-column: 1 / -1;
         color: var(--hb-muted);
@@ -1460,9 +1559,10 @@
     function renderPanelField(f) {
         const groupClass = f.group ? ` grp-${f.group}` : '';
         const relationClass = f.pick ? ' hb-relation-field' : '';
+        const changed = '<span class="hb-field-change" hidden>已修改</span>';
         const wrap = (inner) => {
             return `<div class="hb-field${groupClass}${relationClass}" ${f.group ? 'hidden inert' : ''}>
-                <label class="hb-label" for="fld-${f.key}">${f.label}</label>${inner}</div>`;
+                <label class="hb-label" for="fld-${f.key}">${f.label}</label>${changed}${inner}</div>`;
         };
         if (f.type === 'text') {
             const input = `<input id="fld-${f.key}" ${f.attr || ''} ${f.pick ? `aria-describedby="hb-limit-${f.key}"` : ''} placeholder="${f.ph || ''}">`;
@@ -1484,7 +1584,7 @@
         if (f.type === 'checkbox') {
             const boxes = f.opts.map((o) => `<label class="hb-check"><input type="checkbox" value="${o}">${o}</label>`).join('');
             return `<fieldset class="hb-field${groupClass}" id="fld-${f.key}" ${f.group ? 'hidden inert' : ''}>
-                <legend>${f.label}</legend><div class="hb-checks">${boxes}</div></fieldset>`;
+                <legend>${f.label}${changed}</legend><div class="hb-checks">${boxes}</div></fieldset>`;
         }
         return '';
     }
@@ -1570,20 +1670,32 @@
             refreshGroups();
             onChange();
         };
-        const hasPendingRelationInput = () =>
-            [...fieldRegion.querySelectorAll('.hb-relation-entry input')].some((input) => input.value.trim());
-        const formMatches = (storedFields) => {
-            if (hasPendingRelationInput()) return false;
+        const fieldElements = new Map(fields.map(({ key }) => [key, $('fld-' + key).closest('.hb-field')]));
+        const changedFields = (storedFields) => {
+            if (!storedFields) return new Set();
             const current = readForm(false);
-            return fields.every((field) => {
+            return new Set(fields.filter((field) => {
+                if (field.pick && $('fld-' + field.key).value.trim()) return true;
                 const value = current[field.key];
                 const stored = normalizeFieldValue(field, storedFields[field.key]);
                 return Array.isArray(value)
-                    ? value.length === stored.length && value.every((item, index) => item === stored[index])
-                    : value === stored;
-            });
+                    ? value.length !== stored.length || value.some((item, index) => item !== stored[index])
+                    : value !== stored;
+            }).map(({ key }) => key));
         };
-        return { readForm, writeForm, formMatches };
+        const markChanges = (changed) => {
+            const hiddenChange = [...changed].some((key) => fieldElements.get(key).hidden);
+            for (const [key, element] of fieldElements) {
+                const indicatesHiddenChange = key === 'contentDecl' && hiddenChange;
+                const dirty = changed.has(key) || indicatesHiddenChange;
+                element.toggleAttribute('data-hb-changed', dirty);
+                const marker = element.querySelector('.hb-field-change');
+                const text = indicatesHiddenChange ? '有隐藏字段修改' : '已修改';
+                if (marker.textContent !== text) marker.textContent = text;
+                marker.hidden = !dirty;
+            }
+        };
+        return { readForm, writeForm, changedFields, markChanges };
     }
 
     function bindTemplateDialog(dialog, panelSignal) {
@@ -1679,6 +1791,7 @@
           <button type="button" class="hb-button" id="tpl-save">${panelIcon('save')}<span>保存模板</span></button>
           <button type="button" class="hb-button" id="tpl-read">${panelIcon('read')}<span>读取页面内容</span></button>
           <button type="button" class="hb-button" id="tpl-export">${panelIcon('export')}<span>导出 JSON</span></button>
+          <button type="button" class="hb-button hb-delete" id="tpl-clear">${panelIcon('clear')}<span>清空内容</span></button>
           <span id="hb-fill-result" role="status"></span>
         </footer>
       </section>
@@ -1737,6 +1850,7 @@
         });
         panelObserver.observe(p);
         const panelResize = bindPanelResize(p, panelSignal);
+        const avoidEditor = bindEditorAvoidance(p, panelSignal);
         panelSignal.addEventListener('abort', () => panelObserver.disconnect(), { once: true });
 
         let selectedTemplate;
@@ -1750,10 +1864,15 @@
                 new: '未保存', saved: '已保存', dirty: '有未保存修改', unknown: '保存状态无法核对',
             }[state];
         };
-        const refreshSaveStatus = () => setSaveStatus(
-            !selectedTemplate ? 'new' : !libraryReadable ? 'unknown' : formMatches(selectedTemplate.fields) ? 'saved' : 'dirty',
-        );
-        const { readForm, writeForm, formMatches } = bindTemplateForm(adapter.fields, p, $, menus, refreshSaveStatus);
+        const refreshSaveStatus = () => {
+            const changed = changedFields(libraryReadable ? selectedTemplate?.fields : null);
+            markChanges(changed);
+            if (!selectedTemplate) setSaveStatus('new');
+            else if (!libraryReadable) setSaveStatus('unknown');
+            else setSaveStatus(changed.size ? 'dirty' : 'saved');
+        };
+        const { readForm, writeForm, changedFields, markChanges } =
+            bindTemplateForm(adapter.fields, p, $, menus, refreshSaveStatus);
         const renderTemplateChoices = (templates, selectedId) => {
             libraryReadable = true;
             selectedTemplate = templates.find(({ id }) => id === selectedId);
@@ -1809,7 +1928,7 @@
         document.addEventListener('hb-template-undo', (event) => {
             const { type, id, restored, replacedFields, replacedRevision } = event.detail;
             if (type !== pageType) return;
-            const showRestoredFields = id === selectedTemplate?.id && replacedFields && formMatches(replacedFields);
+            const showRestoredFields = id === selectedTemplate?.id && replacedFields && !changedFields(replacedFields).size;
             if (id === selectedTemplate?.id && formTemplateRevision === replacedRevision) formTemplateRevision = restored.revision;
             renderTemplateChoices(loadTpls(pageType), selectedTemplate?.id);
             if (showRestoredFields) writeForm(restored.fields);
@@ -1829,6 +1948,17 @@
             if (confirmed === null || !root.isConnected || draftPath !== location.pathname) return;
             try { writeForm(adapter.read()); }
             catch (error) { alert(error.message); }
+        });
+
+        $('tpl-clear').addEventListener('click', async () => {
+            const path = location.pathname;
+            const confirmed = await confirmTemplateAction({
+                title: '清空模板内容',
+                message: '清空只影响面板中正在编辑的内容。点击「保存模板」后才会写入模板库。',
+                actionLabel: '确认清空',
+            });
+            if (confirmed === null || !root.isConnected || path !== location.pathname) return;
+            panelResize.update(() => writeForm({}));
         });
 
         // 导出当前表单配置为 JSON 文件
@@ -1925,6 +2055,7 @@
             p.inert = !open;
             toggle.setAttribute('aria-expanded', String(open));
             (open ? $('hb-tpl-close') : toggle).focus();
+            avoidEditor(open);
             positionPanelPopups();
         };
         toggle.addEventListener('click', () => setPanelOpen(p.hidden));
@@ -1976,6 +2107,7 @@
 
     const onRoute = () => {
         if (activeFill && activeFill.path !== location.pathname) activeFill.controller.abort();
+        window.dispatchEvent(new Event('hb-editor-route'));
         setTimeout(setup, 0);
     };
     const origPush = history.pushState;
