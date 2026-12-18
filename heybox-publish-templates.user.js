@@ -413,7 +413,7 @@
 
     // 从当前 URL 判断发布类型；非发布页返回 null
     function detectPageType() {
-        const m = location.pathname.match(/\/creator\/editor\/draft\/(image_text|article|video)(\/|$)/);
+        const m = location.pathname.match(/^\/creator\/editor\/(?:draft|edit)\/(image_text|article|video)(\/|$)/);
         return m ? m[1] : null;
     }
 
